@@ -24,6 +24,7 @@ type lfuBucket struct {
 	freq          uint32
 	q             list
 	lower, higher *lfuBucket
+	into          *lfuBucket // lfuAgingEv only: the bucket this one was merged into
 }
 
 func (l *lfuEv) add(e *entry) {
