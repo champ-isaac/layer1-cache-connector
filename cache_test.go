@@ -3,15 +3,16 @@ package cache
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v3"
 )
 
 var ctx = context.Background()
@@ -27,12 +28,10 @@ func (stub) Close() error                                             { return n
 func resetRegistry(t *testing.T) {
 	t.Helper()
 	registryMu.Lock()
-	saved := factories
-	factories = map[string]Factory{}
+	saved := registry
+	registry = map[string]backend{}
 	registryMu.Unlock()
-	savedTLS := tlsVariant
-	tlsVariant = map[string]string{}
-	t.Cleanup(func() { registryMu.Lock(); factories = saved; tlsVariant = savedTLS; registryMu.Unlock() })
+	t.Cleanup(func() { registryMu.Lock(); registry = saved; registryMu.Unlock() })
 }
 
 func stubFactory(_ context.Context, u *url.URL) (Cache, error) { return stub{u}, nil }
@@ -63,11 +62,37 @@ func TestOpen(t *testing.T) {
 	assert.Contains(t, err.Error(), "alpha, fake")
 }
 
-func TestOpenBadDSNDoesNotLeakPassword(t *testing.T) {
-	_, err := Open(ctx, "redis://:s3cret@host:notaport")
-	require.Error(t, err)
-	assert.NotContains(t, err.Error(), "s3cret")
-	assert.NotContains(t, redactURLError(errors.New("plain")).Error(), "s3cret")
+func TestUnparseableDSNDoesNotLeakPassword(t *testing.T) {
+	resetRegistry(t)
+	Register("redis", stubFactory)
+	const dsn = "redis://:s3cret@host:notaport"
+
+	attempts := map[string]func(t *testing.T) error{
+		"Open":                   func(t *testing.T) error { _, err := Open(ctx, dsn); return err },
+		"FromConfig":             func(t *testing.T) error { _, err := FromConfig(ctx, Config{URL: dsn}); return err },
+		"FromConfig with driver": func(t *testing.T) error { _, err := FromConfig(ctx, Config{Driver: "redis", URL: dsn}); return err },
+		"FromFile": func(t *testing.T) error {
+			_, err := FromFile(ctx, writeConfig(t, "url: \""+dsn+"\"\n"))
+			return err
+		},
+		"FromEnv": func(t *testing.T) error {
+			t.Setenv(EnvBackend, "")
+			t.Setenv(EnvURL, dsn)
+			_, err := FromEnv(ctx)
+			return err
+		},
+	}
+	for name, attempt := range attempts {
+		t.Run(name, func(t *testing.T) {
+			err := attempt(t)
+			require.ErrorContains(t, err, "invalid DSN", "the DSN was refused for being unparseable")
+			assert.NotContains(t, err.Error(), "s3cret")
+		})
+	}
+
+	c, err := Open(ctx, "redis://:s3cret@host:6379")
+	require.NoError(t, err, "the same DSN with a valid port opens, so the failures above came from the port")
+	assert.Equal(t, "host:6379", c.(stub).u.Host)
 }
 
 func TestOpenFactoryError(t *testing.T) {
@@ -110,7 +135,7 @@ func TestFromEnv(t *testing.T) {
 		t.Setenv(EnvBackend, "nope")
 		t.Setenv(EnvURL, "")
 		_, err := FromEnv(ctx)
-		assert.Error(t, err)
+		assert.ErrorContains(t, err, `unknown backend "nope"`)
 	})
 }
 
@@ -159,7 +184,7 @@ func TestFromFileDriverHoldingDSNDoesNotLeak(t *testing.T) {
 	resetRegistry(t)
 	Register("fake", stubFactory)
 	_, err := FromFile(ctx, writeConfig(t, "driver: redis://:s3cret@h:1\n"))
-	require.Error(t, err)
+	require.ErrorContains(t, err, "unknown backend")
 	assert.NotContains(t, err.Error(), "s3cret")
 	assert.NotContains(t, err.Error(), "redis://")
 }
@@ -170,8 +195,18 @@ func TestFromFileURLAndDriverDisagree(t *testing.T) {
 	Register("other", stubFactory)
 
 	_, err := FromFile(ctx, writeConfig(t, "driver: other\nurl: fake://:s3cret@h:1\n"))
-	require.Error(t, err)
+	require.ErrorContains(t, err, "does not match the url scheme")
 	assert.NotContains(t, err.Error(), "s3cret")
+}
+
+// A driver with no TLS variant has an empty TLS scheme, and a URL with no scheme
+// must not match it.
+func TestFromConfigEmptySchemeDoesNotMatchADriverWithoutTLS(t *testing.T) {
+	resetRegistry(t)
+	Register("redis", stubFactory)
+
+	_, err := FromConfig(ctx, Config{Driver: "redis", URL: "//:pw@h:1"})
+	require.ErrorContains(t, err, "does not match the url scheme")
 }
 
 func TestFromFileNeitherDriverNorURL(t *testing.T) {
@@ -183,7 +218,7 @@ func TestFromFileNeitherDriverNorURL(t *testing.T) {
 		"blank values":  "driver: \"  \"\nurl: \"\"\n",
 	} {
 		_, err := FromFile(ctx, writeConfig(t, body))
-		assert.Error(t, err, name)
+		assert.ErrorContains(t, err, "neither driver nor url", name)
 	}
 }
 
@@ -331,22 +366,6 @@ func TestSchemeLessDSNDoesNotLeak(t *testing.T) {
 	})
 }
 
-func TestEmptyDocument(t *testing.T) {
-	parse := func(body string) *yaml.Node {
-		var n yaml.Node
-		require.NoError(t, yaml.Unmarshal([]byte(body), &n))
-		return &n
-	}
-	null := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null"}
-
-	assert.True(t, emptyDocument(&yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{null}}), "empty document")
-	assert.False(t, emptyDocument(parse("a: 1\n")), "mapping")
-	assert.False(t, emptyDocument(parse("~\n")), "explicit null is content")
-	assert.False(t, emptyDocument(null), "not a document node")
-	assert.False(t, emptyDocument(&yaml.Node{Kind: yaml.DocumentNode}), "document with no child")
-	assert.False(t, emptyDocument(&yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{null, null}}), "document with two children")
-}
-
 func TestFromFileContentErrorDescribesEveryCause(t *testing.T) {
 	resetRegistry(t)
 	Register("inmemory", stubFactory)
@@ -407,9 +426,6 @@ func TestConfigEntryPointDefaults(t *testing.T) {
 
 func TestRegisterWithTLS(t *testing.T) {
 	resetRegistry(t)
-	registryMu.RLock()
-	assert.Empty(t, tlsVariant, "no built-in pairs")
-	registryMu.RUnlock()
 	Register("mystore", stubFactory, WithTLS("MyStoreS"))
 	Register("mystores", stubFactory)
 	Register("plain", stubFactory)
@@ -435,9 +451,66 @@ func TestRegisterWithTLS(t *testing.T) {
 	assert.Panics(t, func() { Register("a", stubFactory, WithTLS("")) }, "empty TLS scheme")
 	assert.Panics(t, func() { Register("b", stubFactory, WithTLS("B")) }, "TLS scheme equal to the scheme")
 	assert.Panics(t, func() { Register("mystore", stubFactory, WithTLS("x")) }, "duplicate")
-	registryMu.RLock()
-	assert.Equal(t, "mystores", tlsVariant["mystore"], "a failed Register leaves the pairing as it was")
-	assert.NotContains(t, tlsVariant, "a")
-	assert.NotContains(t, tlsVariant, "b")
-	registryMu.RUnlock()
+	assert.NotContains(t, Backends(), "a", "a rejected Register adds nothing")
+	assert.NotContains(t, Backends(), "b", "a rejected Register adds nothing")
+
+	_, err := FromFile(ctx, writeConfig(t, "driver: mystore\nurl: \"mystores://h\"\n"))
+	assert.NoError(t, err, "a rejected Register leaves the pairing as it was")
+	Register("x", stubFactory)
+	_, err = FromFile(ctx, writeConfig(t, "driver: mystore\nurl: \"x://h\"\n"))
+	assert.ErrorContains(t, err, "does not match the url scheme", "the rejected duplicate did not re-pair mystore")
+}
+
+func TestEveryEntryPointPassesTheContextToTheBackend(t *testing.T) {
+	resetRegistry(t)
+	type ctxKey struct{}
+	var seen any
+	Register("probe", func(ctx context.Context, u *url.URL) (Cache, error) {
+		seen = ctx.Value(ctxKey{})
+		return stub{u}, nil
+	})
+	with := context.WithValue(ctx, ctxKey{}, "marker")
+
+	for name, open := range map[string]func(t *testing.T) error{
+		"Open":       func(t *testing.T) error { _, err := Open(with, "probe:"); return err },
+		"FromConfig": func(t *testing.T) error { _, err := FromConfig(with, Config{Driver: "probe"}); return err },
+		"FromFile": func(t *testing.T) error {
+			_, err := FromFile(with, writeConfig(t, "driver: probe\n"))
+			return err
+		},
+		"FromEnv": func(t *testing.T) error {
+			t.Setenv(EnvBackend, "probe")
+			t.Setenv(EnvURL, "")
+			_, err := FromEnv(with)
+			return err
+		},
+	} {
+		seen = nil
+		require.NoError(t, open(t), name)
+		assert.Equal(t, "marker", seen, "%s hands the caller's context to the factory", name)
+	}
+}
+
+func TestRegistryIsSafeForConcurrentUse(t *testing.T) {
+	resetRegistry(t)
+	Register("base", stubFactory)
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			Register(fmt.Sprintf("b%02d", i), stubFactory)
+			for range 50 {
+				_, err := Open(ctx, "base:")
+				assert.NoError(t, err)
+				assert.Contains(t, Backends(), "base")
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	assert.Len(t, Backends(), 17, "every concurrent Register took effect")
 }

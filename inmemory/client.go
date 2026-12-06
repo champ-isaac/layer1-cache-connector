@@ -30,7 +30,7 @@ type Client struct {
 	now      func() time.Time
 	interval time.Duration
 	lim      *limiter
-	tick     atomic.Uint64
+	tick     atomic.Uint64 // counts writes. An entry's recency is the tick of its last use
 
 	stop     chan struct{}
 	stopOnce sync.Once
@@ -73,7 +73,9 @@ func (c *Client) Get(key string) (string, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	e, ok := c.data[key]
-	if !ok || e.expired(c.now()) {
+	// expired already treats a zero deadline as never, so the first test only
+	// spares the clock read for a key with no ttl.
+	if !ok || (!e.expires.IsZero() && e.expired(c.now())) {
 		return "", false
 	}
 	if c.lim != nil {

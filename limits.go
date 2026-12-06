@@ -69,11 +69,12 @@ const (
 	Clock EvictionPolicy = "clock"
 	Sieve EvictionPolicy = "sieve"
 
-	LFU    EvictionPolicy = "lfu"
-	SLRU   EvictionPolicy = "slru"
-	TwoQ   EvictionPolicy = "2q"
-	S3FIFO EvictionPolicy = "s3-fifo"
-	ARC    EvictionPolicy = "arc"
+	LFU      EvictionPolicy = "lfu"
+	LFUAging EvictionPolicy = "lfu-aging"
+	SLRU     EvictionPolicy = "slru"
+	TwoQ     EvictionPolicy = "2q"
+	S3FIFO   EvictionPolicy = "s3-fifo"
+	ARC      EvictionPolicy = "arc"
 )
 
 type Scope uint8
@@ -113,6 +114,7 @@ var specs = map[EvictionPolicy]PolicySpec{
 	Clock:          {AllKeys, RankLocal},
 	Sieve:          {AllKeys, RankLocal},
 	LFU:            {AllKeys, RankLocal},
+	LFUAging:       {AllKeys, RankLocal},
 	SLRU:           {AllKeys, RankLocal},
 	TwoQ:           {AllKeys, RankLocal},
 	S3FIFO:         {AllKeys, RankLocal},
