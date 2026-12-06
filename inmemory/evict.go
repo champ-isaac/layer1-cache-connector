@@ -11,10 +11,11 @@ import (
 
 const (
 	// entryStructBytes is what one entry costs on the heap. unsafe.Sizeof(entry{})
-	// is 120 bytes and the allocator rounds that up to its 128 byte size class, so
-	// the struct may grow by 8 bytes for free. A test fails when it outgrows this,
-	// because the next size class is 144 bytes. Raise it, and entryOverhead with
-	// it, when that happens.
+	// is 128 bytes, which is exactly the allocator's 128 byte size class. It was
+	// 120 before entry.bucket was added, and that field used the 8 bytes the class
+	// had to spare. There is none left: a test fails when the struct outgrows
+	// this, because the next size class is 144 bytes. Raise it, and entryOverhead
+	// with it, when that happens.
 	entryStructBytes = 128
 
 	// entryOverhead is the bytes counted for a key on top of len(key)+len(value),

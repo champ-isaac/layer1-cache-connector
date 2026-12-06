@@ -114,7 +114,7 @@ func evictorBooks(c *Client) error {
 	case *lfuEv:
 		got, err = walkLFU(ev)
 	case *lfuAgingEv:
-		got, err = walkLFU(&ev.lfuEv)
+		got, err = walkLFUAging(ev)
 	case *slruEv:
 		var prob, prot []*entry
 		if prob, err = walkList(&ev.prob); err == nil {

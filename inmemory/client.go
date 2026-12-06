@@ -22,6 +22,11 @@ type entry struct {
 	prev, next *entry
 	visited    atomic.Bool
 	seg        uint8 // which of its policy's lists the entry is on
+
+	// Used by lfuAgingEv only, which leaves its count in the bucket and not in
+	// freq, so that aging a bucket ages all its entries at once. It may name a
+	// bucket that has since been merged into another (see lfuBucket.into).
+	bucket *lfuBucket
 }
 
 type Client struct {
