@@ -1,0 +1,30 @@
+name: Docs
+
+# Runs only for a pull request that changes the README or anything under docs/.
+# It is a separate workflow so the path filter does not stop the jobs in ci.yml,
+# which branch protection requires on every pull request.
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - README.md
+      - docs/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-docs:
+    name: Docs links and diagrams
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Checks relative links and anchors in README.md and docs/*.md, and parses
+      # every Mermaid block. It installs pinned mermaid and jsdom with npm, which
+      # the runner image already has.
+      - name: Check links, anchors and Mermaid diagrams
+        run: scripts/check-docs.sh
