@@ -7,7 +7,7 @@ This module is layer 1 of two. It holds the interface, the registry that picks a
 ## What it does for your project
 
 - **One interface for tests and production.** Use the in-memory backend in tests and local development. A backend from layer 2 can take its place in production without a code change.
-- **A cache that cannot grow without a bound.** The in-memory backend has a default limit of 256 MB with the `allkeys-lru` policy. Seventeen eviction policies are available through two settings, `max_memory` and `eviction_policy`. Eight are the Redis policies. Nine are exact algorithms that only this module runs (see [Local policies](#local-policies)). A write that does not fit returns `cache.ErrOutOfMemory`.
+- **A cache that cannot grow without a bound.** The in-memory backend has a default limit of 256 MB with the `allkeys-lru` policy. Eighteen eviction policies are available through two settings, `max_memory` and `eviction_policy`. Eight are the Redis policies. Ten are exact algorithms that only this module runs (see [Local policies](#local-policies)). A write that does not fit returns `cache.ErrOutOfMemory`.
 - **One place for connection settings.** Other programs load them through this module and do not define their own.
 - **Mistakes show up at start-up.** The config file is strict, so a typo or a bad value fails before the first request. Errors never contain the DSN, so a password does not reach your logs.
 - **One TTL rule.** A positive ttl expires the value and a ttl of zero or less never does.
@@ -55,7 +55,7 @@ Jump to: [Packages](#packages) · [Use](#use) · [Config file](#choosing-the-dri
 | Package | What it does |
 |---|---|
 | `cache` (root) | The `Cache` interface (`Get`, `Set`, `Delete`, `Ping`, `Close`), `ErrNotFound`, and the registry: `FromFile(ctx, path)`, `ReadConfig(path)`, `FromConfig(ctx, Config)`, `Config.DriverName()`, `Open(ctx, dsn)`, `FromEnv(ctx)`, `Register`, `Backends`, and the memory limit types `Limits`, `EvictionPolicy`, `ErrOutOfMemory`. Also `SetJSON` and `GetJSON` |
-| `inmemory` | Process-local map with TTL, swept in the background, with an optional memory limit and seventeen eviction policies. Scheme `inmemory` |
+| `inmemory` | Process-local map with TTL, swept in the background, with an optional memory limit and eighteen eviction policies. Scheme `inmemory` |
 | `cachetest` | The behaviour every backend must have, run from each backend's tests |
 
 The root package has no backend dependency. Each backend registers itself in `init`, like a `database/sql` driver. Import the backend package to compile it in and choose it at run time:
@@ -114,7 +114,7 @@ An error from `Open` never contains the DSN, because it can hold a password. A b
 | `CACHE_URL` | a DSN; wins over `CACHE_BACKEND` | none |
 | `CACHE_BACKEND` | the name of a registered backend, `inmemory` here | `inmemory` |
 | `CACHE_MAX_MEMORY` | memory limit, for example `64mb`; same meaning as `max_memory` in the config file | `256mb` on `inmemory` |
-| `CACHE_EVICTION_POLICY` | one of the seventeen policies; same meaning as `eviction_policy` | `allkeys-lru` with the default limit, `noeviction` with a `max_memory` you set |
+| `CACHE_EVICTION_POLICY` | one of the eighteen policies; same meaning as `eviction_policy` | `allkeys-lru` with the default limit, `noeviction` with a `max_memory` you set |
 
 Values are trimmed. A backend from layer 2 reads further variables of its own, such as the server address.
 
@@ -222,6 +222,7 @@ eviction_policy: allkeys-lru  # one of the policies below. Unset: allkeys-lru wi
 | `clock` | Second chance. Skips a key that was read since the hand last passed | LRU-like hit ratio with cheap reads |
 | `sieve` | Evicts a key that was not read since the hand last passed, and leaves read keys in place | Skewed traffic with scans |
 | `lfu` | Evicts the least used key, exactly, and the oldest among equals. Counts never age | Stable hot set |
+| `lfu-aging` | Like `lfu`, but every 16,384 writes it halves every key's count, so old popularity fades | Hot set that changes over time |
 | `slru` | Two segments. A key read once is promoted to a protected segment, and probation is evicted first | Scans that must not push out hot keys |
 | `2q` | A new key waits in a FIFO. Only a key that comes back after being evicted is kept in the LRU | Scan-heavy traffic |
 | `s3-fifo` | Three FIFO queues and a ghost list. A read costs one atomic increment | High read concurrency |
@@ -231,9 +232,9 @@ A write the cache cannot make room for returns an error that satisfies `errors.I
 
 ### Local policies
 
-`fifo`, `lru`, `clock`, `sieve`, `lfu`, `slru`, `2q`, `s3-fifo` and `arc` are exact algorithms that only `inmemory` runs. A server cannot apply them, so a layer 2 backend rejects them when it opens, and `cache.EvictionPolicy.Local()` tells you which names those are. They differ from the sampled `allkeys-*` policies in three ways.
+`fifo`, `lru`, `clock`, `sieve`, `lfu`, `lfu-aging`, `slru`, `2q`, `s3-fifo` and `arc` are exact algorithms that only `inmemory` runs. A server cannot apply them, so a layer 2 backend rejects them when it opens, and `cache.EvictionPolicy.Local()` tells you which names those are. They differ from the sampled `allkeys-*` policies in three ways.
 
-- They are exact. `lru` always evicts the oldest use. `allkeys-lru` picks the oldest of a sample of 5 keys.
+- They are exact. `lru` always evicts the oldest use. `allkeys-lru` picks the oldest of a sample of 5 keys, and it also counts the keys used between two writes as equally recent (see [How `inmemory` enforces the limit](#how-inmemory-enforces-the-limit)).
 - They evict any key, as an `allkeys-*` policy does. Every one of them takes a write that fits once all other keys are gone.
 - An expired key is removed before a live one is evicted.
 
@@ -244,12 +245,15 @@ A write the cache cannot make room for returns an error that satisfies `errors.I
 | `clock` | sets a mark | one atomic store, read lock only | keys read since the hand passed |
 | `sieve` | sets a mark | one atomic store, read lock only | keys read since the hand passed, in place |
 | `lfu` | raises the key's count and moves it | one short lock shared by readers | the keys used most often |
+| `lfu-aging` | raises the key's count and moves it | one short lock shared by readers | the keys used most often lately |
 | `slru` | promotes a probationary key, or moves a protected one to the front | one short lock shared by readers | keys that were read twice, in a segment of 80% of `max_memory` |
 | `2q` | nothing for a new key, moves a key in the LRU to the front | a short lock for a key in the LRU, none otherwise | keys that came back after being evicted |
 | `s3-fifo` | raises a count from 0 to 3 | one atomic compare-and-swap, read lock only | keys read twice, and keys that were evicted and came back |
 | `arc` | moves the key to the front of the list of keys seen twice | one short lock shared by readers | keys seen twice, in a share that adapts |
 
 An overwrite counts as a read. A key is never evicted by the write that replaces it.
+
+`lfu-aging` is `lfu` with a decay. Every 16,384 writes it halves the count of every key, rounding down and never below 1, so a key that was hot long ago fades unless it keeps being used. A write is a new key or an overwrite, and one that is refused does not count. The interval is the constant `lfuAgingInterval` in `inmemory`. It is the same for every cache and is not a setting. When two counts meet after a halving, the keys that had the higher count are treated as the newer, so among equals they are evicted last. The aging visits every key once, under the write lock. That took about 1 ms per 100,000 keys on a laptop, so on a cache of millions of keys it pauses reads and writes for tens of milliseconds each time. For a cache that large, use `lfu`, which never ages.
 
 `2q`, `s3-fifo` and `arc` remember the names of keys they evicted, in ghost lists. A ghost holds a key and its size and no value, so it is not counted against `max_memory`. Each policy bounds its ghosts by the number of keys in the cache. The sizes used for the shares (`slru` 80%, `2q` 25%, `s3-fifo` 10%) are bytes of `max_memory`. The first queue of `2q` and of `s3-fifo` always holds at least one key, even when its share is smaller than that.
 
@@ -280,7 +284,7 @@ n := cache.DefaultMaxMemory()        // the current default, in bytes
 
 ### How `inmemory` enforces the limit
 
-The size counted for an entry is `len(key) + len(value) + 64` bytes, which is an estimate of what the cache holds and not the process's resident memory. The victim is chosen from a sample of up to 5 keys, as Redis does, so `lru`, `lfu` and `ttl` are approximate when more than 5 keys qualify. An expired key in the sample is always evicted first. `lfu` counts accesses and does not age them. An entry larger than the whole limit is rejected without evicting anything. Expired keys that the background sweep has not removed yet do not block a write. When no key can be evicted (`noeviction`, or a `volatile-*` policy with no other key to choose), the cache removes every expired key first and rejects the write only if that frees nothing.
+The size counted for an entry is `len(key) + len(value) + 64` bytes, which is an estimate of what the cache holds and not the process's resident memory. The victim is chosen from a sample of up to 5 keys, as Redis does, so `lru`, `lfu` and `ttl` are approximate when more than 5 keys qualify. Recency in `allkeys-lru`, `volatile-lru` and the tie-break of `allkeys-lfu` and `volatile-lfu` is approximate in a second way: recency ties are broken per write interval. Recency is the number of writes that came before a key's last use. A read does not advance anything shared, so the keys used between the same two writes tie, and the sample may evict any of them first. A key used after a write is always more recent than a key last used before it. If you need the exact order of reads, use the `lru` policy, which pays for it with one short lock per read. An expired key in the sample is always evicted first. `lfu` counts accesses and does not age them. An entry larger than the whole limit is rejected without evicting anything. Expired keys that the background sweep has not removed yet do not block a write. When no key can be evicted (`noeviction`, or a `volatile-*` policy with no other key to choose), the cache removes every expired key first and rejects the write only if that frees nothing.
 
 The local policies do not sample. See [Local policies](#local-policies).
 
@@ -353,11 +357,11 @@ flowchart TB
 
 ### Memory limits and eviction: design
 
-One typed model sits in the root package (`limits.go`). Each of the seventeen policies is a row of a table, a `PolicySpec` with a **scope** (all keys, or only keys with a TTL) and a **rank** (none, least recently used, least frequently used, random, shortest TTL, or local). The nine local policies share the rank `local`, which says that a server cannot apply them. Outside `inmemory` there is no `switch` over policy names. The one rule that decides whether a key may be evicted is `PolicySpec.Evictable(hasTTL)`: a volatile scope only admits a key that has a TTL, and there is no fallback to the all-keys scope.
+One typed model sits in the root package (`limits.go`). Each of the eighteen policies is a row of a table, a `PolicySpec` with a **scope** (all keys, or only keys with a TTL) and a **rank** (none, least recently used, least frequently used, random, shortest TTL, or local). The ten local policies share the rank `local`, which says that a server cannot apply them. Outside `inmemory` there is no `switch` over policy names. The one rule that decides whether a key may be evicted is `PolicySpec.Evictable(hasTTL)`: a volatile scope only admits a key that has a TTL, and there is no fallback to the all-keys scope.
 
 The settings cross two boundaries, and each is checked once. At the config boundary (`ReadConfig`, `FromConfig`, `FromEnv`) the text is parsed into typed `Limits`, a bad value fails before any backend is opened, and the values are merged into the DSN query, so the config file, the DSN and the environment all reach a backend the same way. At the backend boundary each factory reads `Limits` with `LimitsFromQuery` and acts on it. The root package never imports a backend.
 
-The in-memory backend keeps its map and adds, only when a limit is set, two index slices (every entry, and the entries that have a TTL), a running byte count, and a per-entry access tick and counter. A write that does not fit evicts under the same write lock that already guards the map. `Get` still takes only the read lock: it updates the tick and counter with atomics. A local policy replaces the sampling with an unexported `evictor` of four calls (`add`, `hit`, `remove`, `victim`), one file per algorithm. The limiter calls `remove` from the one place every removal goes through, so an evictor cannot fall out of step with the map. With `max_memory: 0` none of this exists, which keeps the unlimited path as it was. Without that setting, the default limit makes it exist.
+The in-memory backend keeps its map and adds, only when a limit is set, two index slices (every entry, and the entries that have a TTL), a running byte count, a write counter, and a per-entry recency stamp and use counter. A write that does not fit evicts under the same write lock that already guards the map. `Get` still takes only the read lock. A read copies the write counter into the key's stamp and raises its use counter with atomics, and only a write advances the counter, so concurrent readers never write to a shared word. A local policy replaces the sampling with an unexported `evictor` of four calls (`add`, `hit`, `remove`, `victim`), one file per algorithm. The limiter calls `remove` from the one place every removal goes through, so an evictor cannot fall out of step with the map. With `max_memory: 0` none of this exists, which keeps the unlimited path as it was. Without that setting, the default limit makes it exist.
 
 ## Development
 

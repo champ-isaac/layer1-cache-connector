@@ -91,30 +91,52 @@ func TestNoEvictionRejectsAndKeepsEveryKey(t *testing.T) {
 	assert.Equal(t, map[string]string{"a": "zz", "c": "x", "d": "x"}, values(c, "a", "b", "c", "d"))
 }
 
+// Recency is approximate: it is the number of writes before a key's last use,
+// so keys used between the same two writes tie. These tests pin the order across
+// writes exactly, and for a tie they only say which keys must survive.
+
 func TestAllKeysLRUEvictsLeastRecentlyUsed(t *testing.T) {
 	eachOffset(t, cache.AllKeysLRU, 5*unit, func(t *testing.T, c *Client, _ *clock) {
 		for _, k := range []string{"a", "b", "c", "d", "e"} {
 			set(t, c, k, "x", 0)
 		}
-		for _, k := range []string{"c", "a", "e", "b", "d"} {
-			c.Get(k)
-		}
+		c.Get("a")
+		c.Get("c")
 		set(t, c, "f", "x", 0)
 		set(t, c, "g", "x", 0)
 		set(t, c, "h", "x", 0)
-		assert.Equal(t, []string{"b", "d", "f", "g", "h"}, alive(c, "a", "b", "c", "d", "e", "f", "g", "h"))
+		got := alive(c, "a", "b", "c", "d", "e", "f", "g", "h")
+		assert.NotContains(t, got, "b", "never read, and written before e")
+		assert.NotContains(t, got, "d", "never read, and written before e")
+		assert.Subset(t, got, []string{"f", "g", "h"}, "written after every read")
+		assert.Len(t, got, 5, "a, c and e tie as the most recent of the first five, so h evicts one of them")
 	})
+}
+
+func TestReadsBetweenTwoWritesTieOnRecency(t *testing.T) {
+	victim := func(readOrder ...string) string {
+		c, _ := newLimited(t, 3*unit, cache.AllKeysLRU)
+		c.lim.intn = func(int) int { return 0 }
+		for _, k := range []string{"a", "b", "c"} {
+			set(t, c, k, "x", 0)
+		}
+		for _, k := range readOrder {
+			c.Get(k)
+		}
+		set(t, c, "d", "x", 0)
+		gone := slices.DeleteFunc([]string{"a", "b", "c"}, func(k string) bool { _, ok := c.Get(k); return ok })
+		require.Len(t, gone, 1)
+		return gone[0]
+	}
+	assert.Equal(t, victim("a", "b", "c"), victim("c", "b", "a"), "the order of reads in one window does not pick the victim")
 }
 
 func TestAllKeysLFUEvictsLeastFrequentlyUsedThenOldest(t *testing.T) {
 	eachOffset(t, cache.AllKeysLFU, 5*unit, func(t *testing.T, c *Client, _ *clock) {
 		for _, k := range []string{"a", "b", "c", "d"} {
 			set(t, c, k, "x", 0)
-		}
-		for range 2 {
-			for _, k := range []string{"a", "b", "c", "d"} {
-				c.Get(k)
-			}
+			c.Get(k)
+			c.Get(k)
 		}
 		set(t, c, "e", "x", 0)
 		set(t, c, "f", "x", 0)
@@ -136,7 +158,10 @@ func TestVolatileLRUEvictsLeastRecentlyUsedKeyWithTTL(t *testing.T) {
 		c.Get("a")
 		set(t, c, "d", "x", time.Hour)
 		set(t, c, "e", "x", 0)
-		assert.Equal(t, []string{"p", "q", "a", "d", "e"}, alive(c, "p", "q", "a", "b", "c", "d", "e"))
+		got := alive(c, "p", "q", "a", "b", "c", "d", "e")
+		assert.NotContains(t, got, "b", "never read, so the oldest key with a ttl")
+		assert.Subset(t, got, []string{"p", "q", "d", "e"}, "keys without a ttl are never evicted, and d is newer than every read")
+		assert.Len(t, got, 5, "a and c tie, so e evicts one of them")
 	})
 }
 
@@ -266,6 +291,7 @@ func TestEvictableRuleEndToEnd(t *testing.T) {
 		cache.Clock:          {true, true},
 		cache.Sieve:          {true, true},
 		cache.LFU:            {true, true},
+		cache.LFUAging:       {true, true},
 		cache.SLRU:           {true, true},
 		cache.TwoQ:           {true, true},
 		cache.S3FIFO:         {true, true},

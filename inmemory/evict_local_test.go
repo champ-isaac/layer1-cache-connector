@@ -18,7 +18,7 @@ import (
 
 var localPolicies = []cache.EvictionPolicy{
 	cache.FIFO, cache.LRU, cache.Clock, cache.Sieve,
-	cache.LFU, cache.SLRU, cache.TwoQ, cache.S3FIFO, cache.ARC,
+	cache.LFU, cache.LFUAging, cache.SLRU, cache.TwoQ, cache.S3FIFO, cache.ARC,
 }
 
 // resident lists the keys in the cache, sorted. It does not call Get, because a
@@ -113,6 +113,8 @@ func evictorBooks(c *Client) error {
 		}
 	case *lfuEv:
 		got, err = walkLFU(ev)
+	case *lfuAgingEv:
+		got, err = walkLFU(&ev.lfuEv)
 	case *slruEv:
 		var prob, prot []*entry
 		if prob, err = walkList(&ev.prob); err == nil {

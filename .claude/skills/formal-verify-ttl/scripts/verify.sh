@@ -9,7 +9,7 @@ set -u
 SKILL="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$SKILL/../../.." && pwd)"
 SYNC="$(sed -n 's/^sync-commit: //p' "$SKILL/SKILL.md" | head -1)"
-COVERED="inmemory/client.go inmemory/cache.go inmemory/evict.go inmemory/evict_list.go inmemory/evict_fifo.go inmemory/evict_lru.go inmemory/evict_clock.go inmemory/evict_sieve.go inmemory/evict_lfu.go inmemory/evict_slru.go inmemory/evict_2q.go inmemory/evict_s3fifo.go inmemory/evict_arc.go inmemory/evict_ghost.go"
+COVERED="inmemory/client.go inmemory/cache.go inmemory/evict.go inmemory/evict_list.go inmemory/evict_fifo.go inmemory/evict_lru.go inmemory/evict_clock.go inmemory/evict_sieve.go inmemory/evict_lfu.go inmemory/evict_lfu_aging.go inmemory/evict_slru.go inmemory/evict_2q.go inmemory/evict_s3fifo.go inmemory/evict_arc.go inmemory/evict_ghost.go"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 cd "$REPO"
@@ -74,6 +74,7 @@ case "${1:-}" in
     mutate "inmemory: Close can close the stop channel twice (stopOnce removed)" inmemory/client.go 's/c\.stopOnce\.Do\(func\(\) \{ close\(c\.stop\) \}\)/close(c.stop)/' || bad=1
     mutate "inmemory: sweep takes only a read lock (a data race with Get)" inmemory/client.go 's/(func \(c \*Client\) sweep\(\) \{\n\tnow := c\.now\(\)\n\t)c\.mu\.Lock\(\)\n\tdefer c\.mu\.Unlock\(\)/${1}c.mu.RLock()\n\tdefer c.mu.RUnlock()/' || bad=1
     mutate "inmemory: sweep never deletes"                     inmemory/client.go  's/if e\.expired\(now\) \{/if e.expired(now) \&\& false {/'        || bad=1
+    mutate "inmemory: Get checks expiry only on entries that have no ttl"   inmemory/client.go  's/!e\.expires\.IsZero\(\) && e\.expired\(c\.now\(\)\)/e.expires.IsZero() \&\& e.expired(c.now())/' || bad=1
     # the limited write path: only check 6 can see these, so only it runs
     export PATTERN=TestFormalLimited
     mutate "limited: a write stores a zero deadline, so a ttl never ends"   inmemory/evict.go 's/e\.value, e\.expires, e\.size = value, expires, size/e.value, e.expires, e.size = value, time.Time{}, size/' || bad=1
@@ -89,6 +90,10 @@ case "${1:-}" in
     mutate "local: lfu evicts the key it is replacing"                       inmemory/evict_lfu.go   's/if v := b\.q\.oldestExcept\(keep\); v != nil \{/if v := b.q.back; v != nil {/' || bad=1
     mutate "local: arc may evict the key it is replacing"                    inmemory/evict_arc.go 's/\} else \{\n\t\tif v = a\.t2\.oldestExcept\(keep\); v == nil \{/} else {\n\t\tif v = a.t2.back; v == nil {/' || bad=1
     mutate "local: s3-fifo may evict the key it is replacing"                inmemory/evict_s3fifo.go 's/t := s\.small\.oldestExcept\(keep\)/t := s.small.back/' || bad=1
+    # lfu-aging: check 6 starts its write counter just below the interval, so these run through age()
+    mutate "local: lfu-aging drops the keys of a list it merges"             inmemory/evict_lfu_aging.go 's/kept\.q\.prepend\(&b\.q\)/_ = kept/' || bad=1
+    mutate "local: lfu-aging does not put an aged list back in its index"    inmemory/evict_lfu_aging.go 's/\t\t\ta\.buckets\[freq\] = b\n//' || bad=1
+    mutate "local: lfu-aging leaves the keys with their old counts"          inmemory/evict_lfu_aging.go 's/\t\t\te\.freq\.Store\(freq\)\n/\t\t\t_ = freq\n/' || bad=1
     exit $bad ;;
   drift) drift ;;
   *) sed -n 2,7p "$0"; exit 2 ;;

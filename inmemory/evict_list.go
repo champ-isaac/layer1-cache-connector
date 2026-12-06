@@ -34,6 +34,23 @@ func (l *list) remove(e *entry) {
 	l.n--
 }
 
+// prepend puts every key of o in front of l, in the order they had, and leaves o
+// empty. It costs the same however long the lists are.
+func (l *list) prepend(o *list) {
+	switch {
+	case o.n == 0:
+		return
+	case l.n == 0:
+		*l = *o
+	default:
+		o.back.next = l.front
+		l.front.prev = o.back
+		l.front = o.front
+		l.n += o.n
+	}
+	*o = list{}
+}
+
 func (l *list) moveToFront(e *entry) {
 	if l.front != e {
 		l.remove(e)

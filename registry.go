@@ -25,11 +25,21 @@ const (
 	defaultBackend = "inmemory"
 )
 
+// Factory opens a Cache from a DSN whose scheme is the name the backend
+// registered under. The DSN carries max_memory and eviction_policy as query
+// parameters when the config sets them.
 type Factory func(ctx context.Context, u *url.URL) (Cache, error)
+
+// backend is what Register stores: the factory and, when the backend has one,
+// the scheme of its TLS variant ("" when it has none).
+type backend struct {
+	factory Factory
+	tls     string
+}
 
 var (
 	registryMu sync.RWMutex
-	factories  = map[string]Factory{}
+	registry   = map[string]backend{}
 )
 
 type Option func(*registration)
@@ -39,10 +49,17 @@ type registration struct {
 	hasTLS    bool
 }
 
+// WithTLS declares scheme as the TLS variant of the backend being registered,
+// such as rediss for redis. A config may then pair driver: redis with a url of
+// either scheme.
 func WithTLS(scheme string) Option {
 	return func(r *registration) { r.tlsScheme, r.hasTLS = strings.ToLower(scheme), true }
 }
 
+// Register makes a backend available to Open and the config loaders under
+// scheme, which is case-insensitive. Call it from the backend package's init.
+// It panics on an empty scheme, a nil factory, a scheme registered before, or a
+// WithTLS scheme that is empty or the same as scheme.
 func Register(scheme string, f Factory, opts ...Option) {
 	scheme = strings.ToLower(scheme)
 	if scheme == "" || f == nil {
@@ -57,26 +74,26 @@ func Register(scheme string, f Factory, opts ...Option) {
 	}
 	registryMu.Lock()
 	defer registryMu.Unlock()
-	if _, dup := factories[scheme]; dup {
+	if _, dup := registry[scheme]; dup {
 		panic("cache: Register called twice for scheme " + scheme)
 	}
-	factories[scheme] = f
-	if r.hasTLS {
-		tlsVariant[scheme] = r.tlsScheme
-	}
+	registry[scheme] = backend{factory: f, tls: r.tlsScheme}
 }
 
+// Backends returns the registered scheme names in sorted order.
 func Backends() []string {
 	registryMu.RLock()
 	defer registryMu.RUnlock()
-	names := make([]string, 0, len(factories))
-	for name := range factories {
+	names := make([]string, 0, len(registry))
+	for name := range registry {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	return names
 }
 
+// Open opens the backend named by the scheme of dsn. An error never contains the
+// DSN, because it can hold a password.
 func Open(ctx context.Context, dsn string) (Cache, error) {
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -85,6 +102,9 @@ func Open(ctx context.Context, dsn string) (Cache, error) {
 	return openURL(ctx, u)
 }
 
+// Config picks a backend. Set Driver, URL or both. With both, the URL scheme
+// must be the driver or its TLS variant. With neither, FromConfig opens
+// inmemory. The yaml tags are the keys of the config file that FromFile reads.
 type Config struct {
 	Driver         string `yaml:"driver"`
 	URL            string `yaml:"url"`
@@ -92,8 +112,11 @@ type Config struct {
 	EvictionPolicy string `yaml:"eviction_policy"`
 }
 
+// DriverName is the name of the backend that FromConfig opens for c, or "" when
+// c holds no usable name. It never returns text from a DSN that is not a plain
+// scheme, so it is safe to log.
 func (c Config) DriverName() string {
-	name := strings.ToLower(strings.TrimSpace(c.Driver))
+	name := c.driver()
 	if dsn := strings.TrimSpace(c.URL); dsn != "" {
 		u, err := url.Parse(dsn)
 		if err != nil || u.Opaque != "" {
@@ -109,21 +132,27 @@ func (c Config) DriverName() string {
 	return name
 }
 
+// driver is the Driver field, trimmed and lower-cased. It is empty when unset.
+func (c Config) driver() string { return strings.ToLower(strings.TrimSpace(c.Driver)) }
+
+// FromConfig opens the backend that c names, with its memory limits. When Driver
+// and URL are both set and the URL scheme is neither the driver nor its TLS
+// variant, it fails before any backend runs.
 func FromConfig(ctx context.Context, c Config) (Cache, error) {
-	if dsn, name := strings.TrimSpace(c.URL), strings.ToLower(strings.TrimSpace(c.Driver)); dsn != "" && name != "" {
+	if dsn, name := strings.TrimSpace(c.URL), c.driver(); dsn != "" && name != "" {
 		if u, err := url.Parse(dsn); err == nil {
 			registryMu.RLock()
-			tlsScheme := tlsVariant[name]
+			tlsScheme := registry[name].tls
 			registryMu.RUnlock()
-			if scheme := strings.ToLower(u.Scheme); scheme != name && scheme != tlsScheme {
+			// tlsScheme is "" for a driver with no TLS variant, which must not
+			// accept a url with an empty scheme.
+			if scheme := strings.ToLower(u.Scheme); scheme != name && (tlsScheme == "" || scheme != tlsScheme) {
 				return nil, fmt.Errorf("cache: driver %s does not match the url scheme %s", safeName(name), safeScheme(u))
 			}
 		}
 	}
 	return openConfig(ctx, c)
 }
-
-var tlsVariant = map[string]string{}
 
 func openConfig(ctx context.Context, c Config) (Cache, error) {
 	if _, err := c.Limits(); err != nil {
@@ -139,7 +168,7 @@ func openConfig(ctx context.Context, c Config) (Cache, error) {
 		}
 		return openURL(ctx, u)
 	}
-	name := strings.ToLower(strings.TrimSpace(c.Driver))
+	name := c.driver()
 	if name == "" {
 		name = defaultBackend
 	}
@@ -150,6 +179,7 @@ func openConfig(ctx context.Context, c Config) (Cache, error) {
 	return openURL(ctx, u)
 }
 
+// FromFile reads the config file at path and opens the backend it names.
 func FromFile(ctx context.Context, path string) (Cache, error) {
 	c, err := ReadConfig(path)
 	if err != nil {
@@ -158,6 +188,9 @@ func FromFile(ctx context.Context, path string) (Cache, error) {
 	return FromConfig(ctx, c)
 }
 
+// ReadConfig parses and checks the config file at path without opening a
+// backend. The file holds one YAML mapping with only the known keys, and sets
+// driver, url or both. An error names the file and never repeats its text.
 func ReadConfig(path string) (Config, error) {
 	b, err := os.ReadFile(filepath.Clean(path)) // #nosec G304 -- trusted config path
 	if err != nil {
@@ -175,7 +208,6 @@ func ReadConfig(path string) (Config, error) {
 	case err != nil:
 		return Config{}, yamlError(path, err)
 	default:
-
 		for {
 			var extra yaml.Node
 			err := dec.Decode(&extra)
@@ -199,6 +231,9 @@ func ReadConfig(path string) (Config, error) {
 	return c, nil
 }
 
+// FromEnv opens the backend that the environment names: CACHE_URL when set,
+// otherwise CACHE_BACKEND, otherwise inmemory. Unlike FromConfig it lets
+// CACHE_URL win over CACHE_BACKEND instead of requiring them to agree.
 func FromEnv(ctx context.Context) (Cache, error) {
 	return openConfig(ctx, Config{
 		Driver:         os.Getenv(EnvBackend),
@@ -211,13 +246,13 @@ func FromEnv(ctx context.Context) (Cache, error) {
 func openURL(ctx context.Context, u *url.URL) (Cache, error) {
 	scheme := strings.ToLower(u.Scheme)
 	registryMu.RLock()
-	f, ok := factories[scheme]
+	b, ok := registry[scheme]
 	registryMu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("cache: unknown backend %s (registered: %s); did you import its package?",
 			safeScheme(u), strings.Join(Backends(), ", "))
 	}
-	return f(ctx, u)
+	return b.factory(ctx, u)
 }
 
 func countLeadingEmptyDocs(b []byte) int {

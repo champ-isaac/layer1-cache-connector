@@ -58,9 +58,10 @@ type (
 	// any key is evicted for it. ARC needs it, because which list it evicts from
 	// depends on whether the key was recently evicted.
 	announcer interface{ announce(key string) }
-	// resizer hears that a key already in the cache was overwritten with a value
-	// of another size. delta is the change in bytes, and e.size is already the
-	// new size. A policy that keeps a byte count per list adjusts it here.
+	// resizer hears that a key already in the cache was overwritten. delta is the
+	// change in bytes, zero when the value kept its size, and e.size is already
+	// the new size. A policy that keeps a byte count per list adjusts it here, and
+	// one that counts writes counts this one.
 	resizer interface{ resized(e *entry, delta int64) }
 )
 
@@ -68,6 +69,8 @@ func newEvictor(p cache.EvictionPolicy, l *limiter) evictor {
 	switch p {
 	case cache.LFU:
 		return &lfuEv{}
+	case cache.LFUAging:
+		return &lfuAgingEv{}
 	case cache.SLRU:
 		return &slruEv{lim: l}
 	case cache.TwoQ:
@@ -106,13 +109,18 @@ func WithMaxMemory(n int64) Option {
 // WithMaxMemory, and has no effect without it. An invalid policy is ignored.
 // Victims are sampled as in Redis: up to five candidates, all of them when the
 // pool has five or fewer, and the best one by the policy's rank. An expired
-// candidate always goes first. LFU counts every Get and write of a key and
-// never ages the count. A volatile policy evicts only keys that have a ttl,
-// never falls back to the others, and rejects the write when no key has one.
+// candidate always goes first. Recency is approximate: it is the number of
+// writes before a key's last use, so keys used between the same two writes tie,
+// and a read does not advance any shared counter. A key used after a write is
+// more recent than a key whose last use was before it. LFU counts every Get
+// and write of a key and never ages the count, and breaks ties by that
+// recency. A volatile policy evicts only keys that have a ttl, never falls
+// back to the others, and rejects the write when no key has one.
 //
 // A local policy (cache.FIFO, cache.LRU, cache.Clock, cache.Sieve, cache.LFU,
-// cache.SLRU, cache.TwoQ, cache.S3FIFO, cache.ARC) is exact and does not sample.
-// It evicts any key. Expired keys are reclaimed before it evicts a live one.
+// cache.LFUAging, cache.SLRU, cache.TwoQ, cache.S3FIFO, cache.ARC) is exact and
+// does not sample. It evicts any key. Expired keys are reclaimed before it
+// evicts a live one.
 func WithEvictionPolicy(p cache.EvictionPolicy) Option {
 	return func(c *Client) {
 		if p.Valid() {
@@ -196,6 +204,7 @@ func (c *Client) setLimited(key, value string, expires time.Time) error {
 	}
 	switch {
 	case l.ev == nil:
+		c.tick.Add(1)
 		c.touch(e)
 	case fresh:
 		l.ev.add(e)
@@ -281,9 +290,20 @@ func (c *Client) touch(e *entry) {
 		}
 		fallthrough
 	case cache.RankLRU:
-		e.last.Store(c.tick.Add(1))
+		c.stamp(e)
 	case cache.RankLocal:
 		c.lim.ev.hit(e)
+	}
+}
+
+// stamp gives e the current recency, which is the number of writes so far.
+// Only a write advances c.tick, under the write lock. A read just copies it, so
+// readers share no counter they must write to, and the reads that happen
+// between two writes tie. That is approximate LRU: recency ties are broken per
+// write interval.
+func (c *Client) stamp(e *entry) {
+	if t := c.tick.Load(); e.last.Load() != t {
+		e.last.Store(t)
 	}
 }
 
