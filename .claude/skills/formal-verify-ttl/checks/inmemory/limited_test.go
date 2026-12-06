@@ -23,7 +23,7 @@ const (
 	flMaxLen = 5
 )
 
-var flPolicies = []cache.EvictionPolicy{cache.NoEviction, cache.AllKeysLRU, cache.VolatileLRU, cache.FIFO, cache.LRU, cache.Clock, cache.Sieve, cache.LFU, cache.SLRU, cache.TwoQ, cache.S3FIFO, cache.ARC}
+var flPolicies = []cache.EvictionPolicy{cache.NoEviction, cache.AllKeysLRU, cache.VolatileLRU, cache.FIFO, cache.LRU, cache.Clock, cache.Sieve, cache.LFU, cache.LFUAging, cache.SLRU, cache.TwoQ, cache.S3FIFO, cache.ARC}
 
 type flSlot struct {
 	present  bool
@@ -114,6 +114,14 @@ func flRun(t *testing.T, p cache.EvictionPolicy) {
 			c.lim = nil
 			WithMaxMemory(flMax)(c)
 			WithEvictionPolicy(p)(c)
+			// lfu-aging ages once per lfuAgingInterval writes, far more than a
+			// sequence holds. Start its write counter just below the interval so the
+			// aging runs inside the sequence, at the 1st, 2nd or 3rd accepted write by
+			// turns. By the 2nd write the Get after step 1 has given the first key a
+			// higher count than the new one, so the aging then merges two lists.
+			if a, ok := c.lim.ev.(*lfuAgingEv); ok {
+				a.writes = lfuAgingInterval - 1 - uint64(n%3)
+			}
 			c.mu.Unlock()
 			clockSecs = 0
 			var r flRef
