@@ -1,6 +1,6 @@
 # layer1-cache-connector
 
-One small Go interface, `cache.Cache` (`Get`, `Set`, `Delete`, `Ping`, `Close`), in front of a cache, and a bounded in-memory backend. A YAML file, a DSN or an environment variable picks the backend at start-up. Redis, Valkey and Memcached live in [layer2-cache-connector](https://github.com/champ-isaac/layer2-cache-connector) and register into the same registry. The in-memory backend is per process, not for sharing between replicas.
+One small Go interface, `cache.Cache` (`Get`, `Set`, `Delete`, `Ping`, `Close`), in front of a cache, and a bounded in-memory backend. A YAML file, a DSN or an environment variable picks the backend at start-up. Redis, Valkey and Memcached live in [layer2-cache-connector](https://github.com/champ-isaac/layer2-cache-connector) and register into the same registry. The in-memory backend lives inside one process, so use it for tests and single-instance setups, not for sharing between replicas.
 
 ## Install
 
