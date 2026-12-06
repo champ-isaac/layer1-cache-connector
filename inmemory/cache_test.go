@@ -14,6 +14,10 @@ import (
 	"github.com/champ-isaac/layer1-cache-connector/cachetest"
 )
 
+// twoSmall is the limit that holds exactly two entries with a 2 byte key and a
+// 1 byte value, whatever entryOverhead is.
+const twoSmall = 2 * (2 + 1 + entryOverhead)
+
 func TestCacheContract(t *testing.T) {
 	cachetest.Run(t, func(t *testing.T) cache.Cache {
 		return NewCache(New(WithCleanupInterval(time.Hour)))
@@ -57,7 +61,7 @@ func TestFactoryLimits(t *testing.T) {
 	assert.Equal(t, []byte("x"), v)
 	require.NoError(t, c.Close())
 
-	c, err = cache.Open(ctx, "inmemory:?max_memory=134")
+	c, err = cache.Open(ctx, fmt.Sprintf("inmemory:?max_memory=%d", twoSmall))
 	require.NoError(t, err)
 	require.NoError(t, c.Set(ctx, "k0", []byte("x"), 0))
 	require.NoError(t, c.Set(ctx, "k1", []byte("x"), 0))
@@ -131,7 +135,7 @@ func TestCacheWithNoConfigurationEnforcesTheDefaultLimit(t *testing.T) {
 
 func TestExplicitPolicyIsRespectedUnderTheDefaultLimit(t *testing.T) {
 	restoreDefaultMaxMemory(t)
-	cache.SetDefaultMaxMemory(134)
+	cache.SetDefaultMaxMemory(twoSmall)
 	ctx := context.Background()
 
 	fill := func(c cache.Cache) error {
@@ -150,7 +154,7 @@ func TestExplicitPolicyIsRespectedUnderTheDefaultLimit(t *testing.T) {
 	assert.ErrorIs(t, err, cache.ErrNotFound)
 
 	c, client = openClient(t, "inmemory:?eviction_policy=noeviction")
-	assert.Equal(t, int64(134), client.lim.max, "the default limit still applies")
+	assert.Equal(t, int64(twoSmall), client.lim.max, "the default limit still applies")
 	assert.Equal(t, cache.NoEviction.Spec(), client.lim.spec)
 	require.ErrorIs(t, fill(c), cache.ErrOutOfMemory, "an explicit noeviction is not replaced")
 
@@ -163,7 +167,7 @@ func TestExplicitPolicyIsRespectedUnderTheDefaultLimit(t *testing.T) {
 	err = fill(c)
 	require.ErrorIs(t, err, cache.ErrOutOfMemory, "volatile-lru with no ttl on any key rejects, as before")
 
-	c, client = openClient(t, "inmemory:?max_memory=134")
+	c, client = openClient(t, fmt.Sprintf("inmemory:?max_memory=%d", twoSmall))
 	assert.Equal(t, cache.NoEviction.Spec(), client.lim.spec, "a limit you set yourself keeps noeviction")
 	require.ErrorIs(t, fill(c), cache.ErrOutOfMemory)
 }

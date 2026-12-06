@@ -10,8 +10,29 @@ import (
 )
 
 const (
-	entryOverhead = 64
-	samples       = 5
+	// entryStructBytes is what one entry costs on the heap. unsafe.Sizeof(entry{})
+	// is 120 bytes and the allocator rounds that up to its 128 byte size class, so
+	// the struct may grow by 8 bytes for free. A test fails when it outgrows this,
+	// because the next size class is 144 bytes. Raise it, and entryOverhead with
+	// it, when that happens.
+	entryStructBytes = 128
+
+	// entryOverhead is the bytes counted for a key on top of len(key)+len(value),
+	// an estimate and not an exact size. It was derived on Go 1.26, 64-bit, from:
+	//   entryStructBytes  the entry. The lists of a local policy run through
+	//                     entry.prev and entry.next, so a key has no list element
+	//                     of its own.
+	//   44                its slot in Client.data, a map[string]*entry. A slot is
+	//                     25 bytes when full (a 16 byte key header, an 8 byte
+	//                     pointer, a control byte). A probe measured 35 to 56
+	//                     bytes per key as the map grew, 44 on average.
+	//   8                 its pointer in limiter.all.
+	// Not counted: the pointer in limiter.volatile (8 bytes, only for a key with
+	// a ttl), the rounding of the key and value strings to size classes, and the
+	// ghost keys of arc, 2q and s3-fifo, which hold no value and are bounded.
+	entryOverhead = entryStructBytes + 44 + 8
+
+	samples = 5
 )
 
 var never = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -92,7 +113,7 @@ func newEvictor(p cache.EvictionPolicy, l *limiter) evictor {
 }
 
 // WithMaxMemory caps the accounted size of all entries at n bytes. An entry
-// counts len(key) + len(value) + 64 bytes. That is an estimate of the size the
+// counts len(key) + len(value) + 180 bytes. That is an estimate of the size the
 // cache accounts for, not of the process RSS. A zero or negative n is ignored
 // and memory stays unlimited, the default of New. The factory behind
 // cache.Open applies cache.DefaultMaxMemory instead. With a limit and no

@@ -361,7 +361,7 @@ func TestLocalPoliciesNeverEvictTheKeyBeingOverwritten(t *testing.T) {
 			put(t, c, "a", "a")
 			put(t, c, "b", "a", "b")
 			put(t, c, "c", "a", "b", "c")
-			big := strings.Repeat("w", 66) // 1+66+64 = 131 bytes, so one other key has to go
+			big := strings.Repeat("w", 2*unit-entryOverhead-4) // 1+len+entryOverhead = 2*unit-3 bytes, so one other key has to go
 			set(t, c, "a", big, 0)
 			assert.Equal(t, []string{"a", "c"}, resident(c), "b went, a stayed")
 			v, ok := c.Get("a")

@@ -17,7 +17,7 @@ import (
 	cache "github.com/champ-isaac/layer1-cache-connector"
 )
 
-const unit = 1 + 1 + 64
+const unit = 1 + 1 + entryOverhead
 
 var evicting = []cache.EvictionPolicy{
 	cache.AllKeysLRU, cache.AllKeysLFU, cache.AllKeysRandom,
@@ -195,7 +195,7 @@ func TestVolatileTTLEvictsEarliestExpiry(t *testing.T) {
 }
 
 func TestRandomEvictsExactlyWhatIsNeeded(t *testing.T) {
-	big := strings.Repeat("x", 2*unit-64-1)
+	big := strings.Repeat("x", 2*unit-entryOverhead-1)
 	for _, tc := range []struct {
 		policy    cache.EvictionPolicy
 		persist   []string
@@ -392,8 +392,8 @@ func invariants(c *Client) error {
 		switch {
 		case e.key != k:
 			return fmt.Errorf("the entry under %q has key %q", k, e.key)
-		case e.size != int64(len(k)+len(e.value)+64):
-			return fmt.Errorf("%q has size %d, want len(key)+len(value)+64 = %d", k, e.size, len(k)+len(e.value)+64)
+		case e.size != int64(len(k)+len(e.value)+entryOverhead):
+			return fmt.Errorf("%q has size %d, want len(key)+len(value)+entryOverhead = %d", k, e.size, len(k)+len(e.value)+entryOverhead)
 		case e.pos >= len(l.all) || l.all[e.pos] != e:
 			return fmt.Errorf("%q is not at all[%d]", k, e.pos)
 		case hasTTL && (e.vpos >= len(l.volatile) || l.volatile[e.vpos] != e):
