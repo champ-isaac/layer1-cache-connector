@@ -46,14 +46,20 @@ drift() {
   echo "no drift: covered files are unchanged since $SYNC"
 }
 
-mutate() { # mutate <name> <file> <perl -0 expression>; prints whether the checks caught it
+mutate() { # mutate <name> <file> <perl -0 expression>; prints whether the checks caught it. With UNIT=<-run pattern> set, the repo's own unit tests are the judge, for a break the 2-key checks cannot see
   name=$1 file=$2 expr=$3
   perl -0pe "$expr" "$file" > "$WORK/mutant.go"
   if cmp -s "$file" "$WORK/mutant.go"; then echo "STALE  $name: the pattern no longer matches $file, update scripts/verify.sh"; return 2; fi
-  overlay "$WORK/m.json" "$file" "$WORK/mutant.go"
-  if run "$WORK/m.json" "./$(dirname "$file")" > "$WORK/m.out" 2>&1; then echo "MISSED $name"; return 1; fi
+  if [ -n "${UNIT:-}" ]; then
+    printf '{"Replace":{"%s":"%s"}}' "$REPO/$file" "$WORK/mutant.go" > "$WORK/m.json"
+    pass() { go test -count=1 -overlay "$WORK/m.json" -run "$UNIT" "./$(dirname "$file")"; }
+  else
+    overlay "$WORK/m.json" "$file" "$WORK/mutant.go"
+    pass() { run "$WORK/m.json" "./$(dirname "$file")"; }
+  fi
+  if pass > "$WORK/m.out" 2>&1; then echo "MISSED $name"; return 1; fi
   if grep -q 'build failed\|setup failed' "$WORK/m.out"; then echo "BROKEN $name: mutant did not compile"; return 2; fi
-  echo "CAUGHT $name: $(grep -E 'zz_formal[a-z_]*_test\.go:[0-9]+:|^panic:|^fatal error:|WARNING: DATA RACE' "$WORK/m.out" | grep -v 'checked ' | head -1 | sed -E 's/^ *zz_formal[a-z_]*_test.go:[0-9]*: //' | cut -c1-160)"
+  echo "CAUGHT $name: $(grep -E 'zz_formal[a-z_]*_test\.go:[0-9]+:|^panic:|^fatal error:|WARNING: DATA RACE|^--- FAIL' "$WORK/m.out" | grep -v 'checked ' | head -1 | sed -E 's/^ *zz_formal[a-z_]*_test.go:[0-9]*: //' | cut -c1-160)"
 }
 
 case "${1:-}" in
@@ -92,8 +98,13 @@ case "${1:-}" in
     mutate "local: s3-fifo may evict the key it is replacing"                inmemory/evict_s3fifo.go 's/t := s\.small\.oldestExcept\(keep\)/t := s.small.back/' || bad=1
     # lfu-aging: check 6 starts its write counter just below the interval, so these run through age()
     mutate "local: lfu-aging drops the keys of a list it merges"             inmemory/evict_lfu_aging.go 's/kept\.q\.prepend\(&b\.q\)/_ = kept/' || bad=1
-    mutate "local: lfu-aging does not put an aged list back in its index"    inmemory/evict_lfu_aging.go 's/\t\t\ta\.buckets\[freq\] = b\n//' || bad=1
-    mutate "local: lfu-aging leaves the keys with their old counts"          inmemory/evict_lfu_aging.go 's/\t\t\te\.freq\.Store\(freq\)\n/\t\t\t_ = freq\n/' || bad=1
+    mutate "local: lfu-aging joins a list without a link to the one it joined (b.into = kept removed)" inmemory/evict_lfu_aging.go 's/\t\t\tb\.into = kept\n//' || bad=1
+    mutate "local: lfu-aging does not move a key to its new list on a hit (e.bucket = nb removed)"     inmemory/evict_lfu_aging.go 's/\te\.bucket = nb\n//' || bad=1
+    # with 2 keys and one aging per sequence a link chain is never longer than one, and a chain shared by two
+    # keys needs 3 keys, so check 6 cannot see these two. Only the repo's unit tests judge them.
+    export UNIT='LFUAging|LocalPolic'
+    mutate "unit: lfu-aging breaks the path compression of a link chain (b.into = nil)" inmemory/evict_lfu_aging.go 's/\t\tb\.into = root\n/\t\tb.into = nil\n/' || bad=1
+    mutate "unit: lfu-aging does not put an aged list back in its index"    inmemory/evict_lfu_aging.go 's/\t\t\ta\.buckets\[freq\] = b\n//' || bad=1
     exit $bad ;;
   drift) drift ;;
   *) sed -n 2,7p "$0"; exit 2 ;;

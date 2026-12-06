@@ -10,17 +10,23 @@ import (
 	cache "github.com/champ-isaac/layer1-cache-connector"
 )
 
-// Two keys of two bytes each, a limit of 134 bytes, and two value sizes. An
-// entry costs len(key)+len(value)+64, so a small entry is 67 bytes, two of them
-// fill the limit, and a big one is 134 bytes and fills it alone.
+// Two keys of two bytes each, and two value sizes. An entry costs
+// len(key)+len(value)+entryOverhead, so a small entry costs flSmallSize, two of
+// them fill the limit flMax, and a big one costs flMax and fills it alone. The
+// limit and the big value are derived from entryOverhead, not written as
+// numbers: a number goes stale when entryOverhead changes, and then every write
+// is rejected for being larger than the limit and the check passes on nothing.
+// TestFormalLimitedWrites also fails if a policy never accepts a write.
 const (
 	flKeys   = 2
 	flKeyLen = 2
 	flSmall  = 1
-	flBig    = 68
-	flMax    = 134
 	flNOps   = 16
 	flMaxLen = 5
+
+	flSmallSize = flKeyLen + flSmall + entryOverhead
+	flMax       = 2 * flSmallSize
+	flBig       = flMax - flKeyLen - entryOverhead
 )
 
 var flPolicies = []cache.EvictionPolicy{cache.NoEviction, cache.AllKeysLRU, cache.VolatileLRU, cache.FIFO, cache.LRU, cache.Clock, cache.Sieve, cache.LFU, cache.LFUAging, cache.SLRU, cache.TwoQ, cache.S3FIFO, cache.ARC}
@@ -101,7 +107,7 @@ func flRun(t *testing.T, p cache.EvictionPolicy) {
 	defer func() { go func() { _ = c.Close() }() }()
 	c.now = func() time.Time { return time.Unix(1000+int64(clockSecs), 0) }
 
-	total := 0
+	total, accepted, rejected := 0, 0, 0
 	for length := 1; length <= flMaxLen; length++ {
 		span := 1
 		for i := 0; i < length; i++ {
@@ -144,6 +150,11 @@ func flRun(t *testing.T, p cache.EvictionPolicy) {
 					}
 					want := r.accepts(p, k, big)
 					err := c.TrySet(fmt.Sprintf("k%d", k), value, time.Duration(ttl)*time.Second)
+					if err == nil {
+						accepted++
+					} else {
+						rejected++
+					}
 					switch {
 					case err == nil && !want:
 						fail(fmt.Sprintf("TrySet(k%d) was accepted, but it does not fit next to the keys the policy may not evict", k))
@@ -173,7 +184,13 @@ func flRun(t *testing.T, p cache.EvictionPolicy) {
 			}
 		}
 	}
-	t.Logf("%s: checked %d operation sequences of length 1 to %d over %d operations", p, total, flMaxLen, flNOps)
+	// A check that accepts no write, or that never rejects one under noeviction,
+	// compares the code with a spec on a cache it never fills. That is a pass on
+	// nothing, so it is a failure.
+	if accepted == 0 || p == cache.NoEviction && rejected == 0 {
+		t.Fatalf("%s: %d writes accepted and %d rejected in %d sequences, so the check does not exercise the limit. Re-derive flMax and flBig from entryOverhead", p, accepted, rejected, total)
+	}
+	t.Logf("%s: checked %d operation sequences of length 1 to %d over %d operations (%d writes accepted, %d rejected)", p, total, flMaxLen, flNOps, accepted, rejected)
 }
 
 // flCompare reads every key. A hit must be live and the value last stored. A

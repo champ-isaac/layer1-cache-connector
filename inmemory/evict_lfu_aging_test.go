@@ -211,3 +211,78 @@ func TestLFUAgingFiresAfterExactlyTheIntervalOfOverwrites(t *testing.T) {
 		assert.Equal(t, []string{"busy000", agingKey(1), agingKey(2)}, probe(lfuAgingInterval-3))
 	})
 }
+
+// walkLFUAging is walkLFU for the aging policy, whose keys keep no count of
+// their own. A key must reach the bucket it sits in by following the links that
+// joins leave behind, and a bucket in the chain must not itself have been joined
+// into another.
+func walkLFUAging(a *lfuAgingEv) ([]*entry, error) {
+	var out []*entry
+	var prev *lfuBucket
+	buckets := 0
+	for b := a.low; b != nil; b = b.higher {
+		switch {
+		case b.lower != prev:
+			return nil, fmt.Errorf("bucket %d has the wrong lower link", b.freq)
+		case prev != nil && b.freq <= prev.freq:
+			return nil, fmt.Errorf("bucket %d follows bucket %d", b.freq, prev.freq)
+		case a.buckets[b.freq] != b:
+			return nil, fmt.Errorf("bucket %d is not in the index", b.freq)
+		case b.q.n == 0:
+			return nil, fmt.Errorf("bucket %d is empty but still linked", b.freq)
+		case b.into != nil:
+			return nil, fmt.Errorf("bucket %d is linked in the chain and also joined into another", b.freq)
+		}
+		es, err := walkList(&b.q)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range es {
+			root := e.bucket
+			for hops := 0; root != nil && root.into != nil; hops++ {
+				if hops > len(a.buckets)+len(es)+1<<16 {
+					return nil, fmt.Errorf("%q: the links of joined buckets form a loop", e.key)
+				}
+				root = root.into
+			}
+			if root != b {
+				return nil, fmt.Errorf("%q sits in bucket %d but reaches another bucket", e.key, b.freq)
+			}
+		}
+		out = append(out, es...)
+		prev = b
+		buckets++
+	}
+	if buckets != len(a.buckets) {
+		return nil, fmt.Errorf("the chain has %d buckets, the index %d", buckets, len(a.buckets))
+	}
+	return out, nil
+}
+
+// Aging works on a bucket and not on its keys, so a key whose bucket was joined
+// into another by an aging still points at the old bucket until it is used. Two
+// keys are left alone through three agings, so each of their buckets has been
+// joined. One is then read and the other deleted, and the books must hold.
+// The count of the read key must be that of its new bucket: read once after the
+// agings it is above the keys written next, which it would not be if the read
+// had been counted from the wrong bucket.
+func TestLFUAgingAKeyLeftAloneThroughAgingsCanStillBeReadAndDeleted(t *testing.T) {
+	c, _ := newAgingCache(t, 4, cache.LFUAging)
+	agingWrites(t, c, "hotA000", "hotB000")
+	hits(c, "hotA000", "hotA000", "hotA000", "hotA000", "hotB000", "hotB000", "hotB000", "hotB000")
+	agingWrites(t, c, "busy000", "fill000")
+	for range 3 * lfuAgingInterval {
+		agingWrites(t, c, "busy000")
+	}
+	require.NoError(t, evictorBooks(c))
+
+	hits(c, "hotA000")
+	c.Delete("hotB000")
+	require.NoError(t, evictorBooks(c))
+	require.NoError(t, invariants(c))
+
+	agingWrites(t, c, agingKey(1), agingKey(2), agingKey(3))
+	assert.Equal(t, []string{"busy000", "hotA000", agingKey(2), agingKey(3)}, resident(c),
+		"fill went first and then the first new key, and hotA, read once after the agings, stayed ahead of them")
+	require.NoError(t, evictorBooks(c))
+}
