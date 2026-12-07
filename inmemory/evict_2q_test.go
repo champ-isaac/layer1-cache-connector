@@ -1,7 +1,7 @@
 package inmemory
 
 import (
-	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/twoQ"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/twoQ"
 	"testing"
 
 	"github.com/stretchr/testify/require"

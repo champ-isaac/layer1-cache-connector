@@ -1,7 +1,7 @@
 package inmemory
 
 import (
-	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/clock"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/clock"
 	"testing"
 
 	"github.com/stretchr/testify/require"

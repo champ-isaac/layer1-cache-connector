@@ -8,7 +8,7 @@ import (
 	"time"
 
 	cache "github.com/champ-isaac/layer1-cache-connector"
-	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/lfu"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/lfu"
 )
 
 // Two keys of two bytes each, and two value sizes. An entry costs

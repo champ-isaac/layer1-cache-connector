@@ -1,7 +1,7 @@
 package inmemory
 
 import (
-	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/s3fifo"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/s3fifo"
 	"testing"
 
 	"github.com/stretchr/testify/require"

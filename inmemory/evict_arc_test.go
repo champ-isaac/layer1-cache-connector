@@ -2,7 +2,7 @@ package inmemory
 
 import (
 	"fmt"
-	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/arc"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/arc"
 	"testing"
 
 	"github.com/stretchr/testify/require"

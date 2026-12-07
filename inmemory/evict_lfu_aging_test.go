@@ -2,8 +2,8 @@ package inmemory
 
 import (
 	"fmt"
-	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/lfu"
 	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/core"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/lfu"
 	"math/rand/v2"
 	"slices"
 	"strings"

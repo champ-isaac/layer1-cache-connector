@@ -1,5 +1,5 @@
 // Package core holds the types that package inmemory and the eviction policies
-// under inmemory/evict share: the entry a key lives in and the lists threaded
+// under inmemory/internal/evict share: the entry a key lives in and the lists threaded
 // through it. They live here, in a package of their own, because inmemory
 // imports every policy and a policy cannot import inmemory back. The package is
 // internal, so nothing outside inmemory can use it, and the exported names are

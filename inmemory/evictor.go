@@ -2,15 +2,15 @@ package inmemory
 
 import (
 	cache "github.com/champ-isaac/layer1-cache-connector"
-	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/arc"
-	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/clock"
-	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/fifo"
-	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/lfu"
-	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/lru"
-	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/s3fifo"
-	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/sieve"
-	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/slru"
-	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/twoQ"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/arc"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/clock"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/fifo"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/lfu"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/lru"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/s3fifo"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/sieve"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/slru"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/twoQ"
 )
 
 // evictor is one exact eviction algorithm. The limiter calls it under

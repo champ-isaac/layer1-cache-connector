@@ -3,8 +3,8 @@ package arc
 import (
 	"sync"
 
-	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/ghost"
 	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/core"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/ghost"
 )
 
 const (
