@@ -23,71 +23,71 @@ import (
 // less than that. The ghost queue holds up to as many names as the cache has keys.
 type Ev struct {
 	Limit       *int64 // the cache limit, max_memory. A pointer, because WithMaxMemory may come after the policy is made
-	Small, Main core.List
-	SmallSize   int64
+	small, Main core.List
+	smallSize   int64
 	Ghost       ghost.Queue
 	pending     *core.Entry // the key victim chose, so remove knows it is an eviction
 }
 
 const (
-	SegSmall uint8 = iota
-	SegMain
+	segSmall uint8 = iota
+	segMain
 )
 
-const MaxFreq = 3
+const maxFreq = 3
 
 func (s *Ev) Add(e *core.Entry) {
 	e.Freq.Store(0)
 	if _, ghost := s.Ghost.Take(e.Key); ghost {
-		e.Seg = SegMain
+		e.Seg = segMain
 		s.Main.PushFront(e)
 	} else {
-		e.Seg = SegSmall
-		s.Small.PushFront(e)
-		s.SmallSize += e.Size
+		e.Seg = segSmall
+		s.small.PushFront(e)
+		s.smallSize += e.Size
 	}
-	s.Ghost.Trim(max(1, s.Small.N+s.Main.N))
+	s.Ghost.Trim(max(1, s.small.N+s.Main.N))
 }
 
 func (s *Ev) Hit(e *core.Entry) {
 	for {
 		f := e.Freq.Load()
-		if f >= MaxFreq || e.Freq.CompareAndSwap(f, f+1) {
+		if f >= maxFreq || e.Freq.CompareAndSwap(f, f+1) {
 			return
 		}
 	}
 }
 
 func (s *Ev) Resized(e *core.Entry, delta int64) {
-	if e.Seg == SegSmall {
-		s.SmallSize += delta
+	if e.Seg == segSmall {
+		s.smallSize += delta
 	}
 }
 
 func (s *Ev) Remove(e *core.Entry) {
-	if e.Seg == SegSmall {
-		s.Small.Remove(e)
-		s.SmallSize -= e.Size
+	if e.Seg == segSmall {
+		s.small.Remove(e)
+		s.smallSize -= e.Size
 	} else {
 		s.Main.Remove(e)
 	}
 	if e == s.pending {
 		s.pending = nil
-		if e.Seg == SegSmall {
+		if e.Seg == segSmall {
 			s.Ghost.Push(e.Key, e.Size)
 		}
 	}
 }
 
 func (s *Ev) Victim(keep *core.Entry) *core.Entry {
-	n := s.Small.N + s.Main.N
+	n := s.small.N + s.Main.N
 	if n == 0 || n == 1 && keep != nil {
 		return nil
 	}
 	// Each step moves a key or finds the victim. A key moves at most three
 	// times in main and once from small, so this bound is never reached.
 	for range 8*n + 8 {
-		small := s.Small.N > 1 && s.SmallSize > *s.Limit/10 || s.Main.N == 0
+		small := s.small.N > 1 && s.smallSize > *s.Limit/10 || s.Main.N == 0
 		v, moved := s.step(small, keep)
 		if v == nil && !moved {
 			v, moved = s.step(!small, keep)
@@ -107,14 +107,14 @@ func (s *Ev) Victim(keep *core.Entry) *core.Entry {
 // moved when it only moved a key, or neither when that queue holds nothing but keep.
 func (s *Ev) step(small bool, keep *core.Entry) (victim *core.Entry, moved bool) {
 	if small {
-		t := s.Small.OldestExcept(keep)
+		t := s.small.OldestExcept(keep)
 		switch {
 		case t == nil:
 			return nil, false
 		case t.Freq.Load() > 1:
-			s.Small.Remove(t)
-			s.SmallSize -= t.Size
-			t.Seg = SegMain
+			s.small.Remove(t)
+			s.smallSize -= t.Size
+			t.Seg = segMain
 			s.Main.PushFront(t)
 			return nil, true
 		}

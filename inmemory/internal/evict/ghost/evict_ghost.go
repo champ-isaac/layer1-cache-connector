@@ -1,8 +1,6 @@
 package ghost
 
 import (
-	"fmt"
-
 	clist "container/list"
 )
 
@@ -61,23 +59,4 @@ func (g *Queue) Trim(max int) {
 	for g.Len() > max {
 		g.DropOldest()
 	}
-}
-
-// Check reports an inconsistency between the list and the index, or a ghost
-// that live says is in the cache, for the tests of the policies that keep a
-// Queue. A ghost is a key that left the cache, so it must be in both the list
-// and the index, under its own key, and not in the cache.
-func (g *Queue) Check(live func(key string) bool) error {
-	if g.l.Len() != len(g.m) {
-		return fmt.Errorf("%d in the list and %d in the index", g.l.Len(), len(g.m))
-	}
-	for k, el := range g.m {
-		if el.Value.(ghostEnt).key != k {
-			return fmt.Errorf("the index has %q at another key", k)
-		}
-		if live(k) {
-			return fmt.Errorf("%q is a ghost and is also live", k)
-		}
-	}
-	return nil
 }
