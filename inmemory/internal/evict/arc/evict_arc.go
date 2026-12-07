@@ -110,15 +110,13 @@ func (a *Ev) Remove(e *core.Entry) {
 }
 
 func (a *Ev) Victim(keep *core.Entry) *core.Entry {
-	var v *core.Entry
+	first, second := &a.T2, &a.T1
 	if a.T1.N >= 1 && (a.inB2 && a.T1Size == a.P || a.T1Size > a.P) {
-		if v = a.T1.OldestExcept(keep); v == nil {
-			v = a.T2.OldestExcept(keep)
-		}
-	} else {
-		if v = a.T2.OldestExcept(keep); v == nil {
-			v = a.T1.OldestExcept(keep)
-		}
+		first, second = second, first
+	}
+	v := first.OldestExcept(keep)
+	if v == nil {
+		v = second.OldestExcept(keep)
 	}
 	a.pending = v
 	return v

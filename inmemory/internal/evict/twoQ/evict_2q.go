@@ -77,15 +77,13 @@ func (q *Ev) Remove(e *core.Entry) {
 
 func (q *Ev) Victim(keep *core.Entry) *core.Entry {
 	fromIn := q.In.N > 1 && q.InSize > *q.Limit/4 || q.Am.N == 0
-	var v *core.Entry
+	first, second := &q.Am, &q.In
 	if fromIn {
-		if v = q.In.OldestExcept(keep); v == nil {
-			v = q.Am.OldestExcept(keep)
-		}
-	} else {
-		if v = q.Am.OldestExcept(keep); v == nil {
-			v = q.In.OldestExcept(keep)
-		}
+		first, second = second, first
+	}
+	v := first.OldestExcept(keep)
+	if v == nil {
+		v = second.OldestExcept(keep)
 	}
 	q.pending = v
 	return v
