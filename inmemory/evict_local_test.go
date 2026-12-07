@@ -1,7 +1,6 @@
 package inmemory
 
 import (
-	"errors"
 	"fmt"
 	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/core"
 	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/arc"
@@ -104,7 +103,9 @@ func walkRing(r *clock.Ev) ([]*entry, error) {
 }
 
 // evictorBooks checks that the policy's own structure holds exactly the keys
-// in the map, each once, and that its pointers are sound.
+// in the map, each once, and that its pointers are sound. It covers fifo, lru,
+// clock, sieve, lfu and lfu-aging. The books of slru, 2q, s3-fifo and arc are
+// checked in their own packages, where their fields are not exported.
 func evictorBooks(c *Client) error {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -126,52 +127,11 @@ func evictorBooks(c *Client) error {
 		got, err = walkLFU(ev)
 	case *lfu.AgingEv:
 		got, err = walkLFUAging(ev)
-	case *slru.Ev:
-		var prob, prot []*entry
-		if prob, err = walkList(&ev.Prob); err == nil {
-			prot, err = walkList(&ev.Prot)
-		}
-		err = errors.Join(err, segIs(prob, slru.SegProbation, "probation"), segIs(prot, slru.SegProtected, "protected"),
-			sizeIs("protSize", ev.ProtSize, prot))
-		if ev.ProtSize > ev.ProtCap() {
-			err = errors.Join(err, fmt.Errorf("protected holds %d bytes, over its cap of %d", ev.ProtSize, ev.ProtCap()))
-		}
-		got = append(prob, prot...)
-	case *twoQ.Ev:
-		var in, am []*entry
-		if in, err = walkList(&ev.In); err == nil {
-			am, err = walkList(&ev.Am)
-		}
-		err = errors.Join(err, segIs(in, twoQ.SegIn, "A1in"), segIs(am, twoQ.SegAm, "Am"), sizeIs("inSize", ev.InSize, in),
-			ghostOK(c, "A1out", &ev.Out))
-		got = append(in, am...)
-	case *s3fifo.Ev:
-		var small, main []*entry
-		if small, err = walkList(&ev.Small); err == nil {
-			main, err = walkList(&ev.Main)
-		}
-		err = errors.Join(err, segIs(small, s3fifo.SegSmall, "small"), segIs(main, s3fifo.SegMain, "main"),
-			sizeIs("smallSize", ev.SmallSize, small), ghostOK(c, "ghost", &ev.Ghost))
-		for _, e := range append(small, main...) {
-			if f := e.Freq.Load(); f > s3fifo.MaxFreq {
-				err = errors.Join(err, fmt.Errorf("%q has count %d, over %d", e.Key, f, s3fifo.MaxFreq))
-			}
-		}
-		got = append(small, main...)
-	case *arc.Ev:
-		var t1, t2 []*entry
-		if t1, err = walkList(&ev.T1); err == nil {
-			t2, err = walkList(&ev.T2)
-		}
-		err = errors.Join(err, segIs(t1, arc.SegT1, "T1"), segIs(t2, arc.SegT2, "T2"), sizeIs("t1Size", ev.T1Size, t1),
-			ghostOK(c, "B1", &ev.B1), ghostOK(c, "B2", &ev.B2))
-		if e := ev.B1.Check(func(k string) bool { return ghostHas(&ev.B2, k) }); e != nil {
-			err = errors.Join(err, fmt.Errorf("a ghost in B1 is also in B2: %w", e))
-		}
-		if ev.P < 0 || ev.P > *ev.Limit {
-			err = errors.Join(err, fmt.Errorf("p is %d, outside 0 to %d", ev.P, *ev.Limit))
-		}
-		got = append(t1, t2...)
+	case *slru.Ev, *twoQ.Ev, *s3fifo.Ev, *arc.Ev:
+		// Their books are private to their packages, and the tests there check them
+		// after every call of a run that follows the limiter's calls
+		// (TestBooksUnderRandomOperations in each).
+		return nil
 	default:
 		return fmt.Errorf("the limiter has no local evictor: %T", ev)
 	}
@@ -197,35 +157,6 @@ func evictorBooks(c *Client) error {
 func ghostHas(g *ghost.Queue, key string) bool {
 	_, ok := g.Size(key)
 	return ok
-}
-
-func segIs(es []*entry, seg uint8, name string) error {
-	for _, e := range es {
-		if e.Seg != seg {
-			return fmt.Errorf("%q is on the %s list but is marked seg %d", e.Key, name, e.Seg)
-		}
-	}
-	return nil
-}
-
-func sizeIs(name string, got int64, es []*entry) error {
-	var sum int64
-	for _, e := range es {
-		sum += e.Size
-	}
-	if got != sum {
-		return fmt.Errorf("%s is %d, the keys on the list add up to %d", name, got, sum)
-	}
-	return nil
-}
-
-// ghostOK checks a ghost list against itself and against the cache. A ghost is
-// a key that left the cache, so it must not also be in the map.
-func ghostOK(c *Client, name string, g *ghost.Queue) error {
-	if err := g.Check(func(k string) bool { _, ok := c.data[k]; return ok }); err != nil {
-		return fmt.Errorf("%s: %w", name, err)
-	}
-	return nil
 }
 
 func walkLFU(l *lfu.Ev) ([]*entry, error) {
