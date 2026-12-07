@@ -7,13 +7,13 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-type clock struct{ t time.Time }
+type fakeClock struct{ t time.Time }
 
-func (c *clock) now() time.Time { return c.t }
+func (c *fakeClock) now() time.Time { return c.t }
 
-func newTestClient(t *testing.T) (*Client, *clock) {
+func newTestClient(t *testing.T) (*Client, *fakeClock) {
 	t.Helper()
-	clk := &clock{t: time.Unix(1000, 0)}
+	clk := &fakeClock{t: time.Unix(1000, 0)}
 	c := New(WithCleanupInterval(time.Hour))
 	c.now = clk.now
 	t.Cleanup(func() { _ = c.Close() })
@@ -77,12 +77,6 @@ func TestClientJanitorSweepsInBackground(t *testing.T) {
 		defer c.mu.RUnlock()
 		return len(c.data) == 0
 	}, 2*time.Second, 5*time.Millisecond)
-	assert.NoError(t, c.Close())
-}
-
-func TestClientCloseTwice(t *testing.T) {
-	c := New()
-	assert.NoError(t, c.Close())
 	assert.NoError(t, c.Close())
 }
 

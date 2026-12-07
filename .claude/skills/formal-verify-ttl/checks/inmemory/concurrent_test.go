@@ -92,7 +92,7 @@ func TestFormalConcurrentGetSetSweep(t *testing.T) {
 		}
 	}
 	for k, e := range c.data {
-		if e.expired(c.now()) {
+		if e.Expired(c.now()) {
 			t.Fatalf("%q is expired but still held after a final sweep", k)
 		}
 	}

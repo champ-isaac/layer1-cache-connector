@@ -1,6 +1,8 @@
-package inmemory
+package sieve
 
-// sieveEv is SIEVE (Zhang et al., NSDI 2024). New keys go to the front of a
+import "github.com/champ-isaac/layer1-cache-connector/inmemory/internal/core"
+
+// Ev is SIEVE (Zhang et al., NSDI 2024). New keys go to the front of a
 // queue. A hand starts at the back and walks toward the front. A key that was
 // read since the hand last passed has its mark cleared and stays where it is.
 // The first key without a mark is evicted, and the hand rests on the key in
@@ -9,40 +11,40 @@ package inmemory
 // A kept key is never moved, so one pass does not push the new keys behind the
 // old ones, and a key that is read once and never again is gone after one lap.
 // A read only sets an atomic mark, so it needs no lock.
-type sieveEv struct {
-	q    list
-	hand *entry // nil means the back of the queue
+type Ev struct {
+	Q    core.List
+	Hand *core.Entry // nil means the back of the queue
 }
 
-func (s *sieveEv) add(e *entry) { s.q.pushFront(e) }
+func (s *Ev) Add(e *core.Entry) { s.Q.PushFront(e) }
 
-func (s *sieveEv) hit(e *entry) { e.visited.Store(true) }
+func (s *Ev) Hit(e *core.Entry) { e.Visited.Store(true) }
 
-func (s *sieveEv) remove(e *entry) {
-	if s.hand == e {
-		s.hand = e.prev
+func (s *Ev) Remove(e *core.Entry) {
+	if s.Hand == e {
+		s.Hand = e.Prev
 	}
-	s.q.remove(e)
+	s.Q.Remove(e)
 }
 
-func (s *sieveEv) victim(keep *entry) *entry {
-	if s.q.n == 0 || s.q.n == 1 && keep != nil {
+func (s *Ev) Victim(keep *core.Entry) *core.Entry {
+	if s.Q.N == 0 || s.Q.N == 1 && keep != nil {
 		return nil
 	}
-	e := s.hand
+	e := s.Hand
 	// One lap clears every mark, so the second lap ends at a key without one.
-	for range 2*s.q.n + 1 {
+	for range 2*s.Q.N + 1 {
 		if e == nil {
-			e = s.q.back
+			e = s.Q.Back
 		}
 		if e != keep {
-			if !e.visited.Load() {
-				s.hand = e
+			if !e.Visited.Load() {
+				s.Hand = e
 				return e
 			}
-			e.visited.Store(false)
+			e.Visited.Store(false)
 		}
-		e = e.prev
+		e = e.Prev
 	}
 	return nil
 }

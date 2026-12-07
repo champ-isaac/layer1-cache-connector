@@ -2,6 +2,8 @@ package inmemory
 
 import (
 	"fmt"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/core"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/lfu"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -18,7 +20,7 @@ import (
 // and a cache of n*agingSlot bytes holds n of them.
 const agingSlot = 7 + 1 + entryOverhead
 
-func newAgingCache(t *testing.T, n int, p cache.EvictionPolicy) (*Client, *clock) {
+func newAgingCache(t *testing.T, n int, p cache.EvictionPolicy) (*Client, *fakeClock) {
 	t.Helper()
 	return newLimited(t, int64(n)*agingSlot, p)
 }
@@ -59,7 +61,7 @@ func TestLFUAgingForgetsAKeyThatWasHotBeforeAFlood(t *testing.T) {
 		c, _ := newAgingCache(t, 3, p)
 		agingWrites(t, c, "hot0000")
 		hits(c, "hot0000", "hot0000", "hot0000", "hot0000")
-		for i := 1; i <= 3*lfuAgingInterval; i++ {
+		for i := 1; i <= 3*lfu.AgingInterval; i++ {
 			agingWrites(t, c, agingKey(i))
 			if !agingHas(c, "hot0000") {
 				return 1 + i
@@ -70,8 +72,8 @@ func TestLFUAgingForgetsAKeyThatWasHotBeforeAFlood(t *testing.T) {
 
 	gone := flood(cache.LFUAging)
 	require.NotZero(t, gone, "the hot key was never aged out")
-	assert.GreaterOrEqual(t, gone, 2*lfuAgingInterval, "one aging leaves the key ahead of the new keys")
-	assert.LessOrEqual(t, gone, 3*lfuAgingInterval, "two agings are enough to fade it")
+	assert.GreaterOrEqual(t, gone, 2*lfu.AgingInterval, "one aging leaves the key ahead of the new keys")
+	assert.LessOrEqual(t, gone, 3*lfu.AgingInterval, "two agings are enough to fade it")
 	assert.Zero(t, flood(cache.LFU), "without aging the same flood never evicts it")
 }
 
@@ -84,7 +86,7 @@ func TestLFUAgingCountsOverwritesAsWrites(t *testing.T) {
 		agingWrites(t, c, "hot0000")
 		hits(c, "hot0000", "hot0000", "hot0000", "hot0000")
 		agingWrites(t, c, "busy000", "idle000")
-		for range 3 * lfuAgingInterval {
+		for range 3 * lfu.AgingInterval {
 			agingWrites(t, c, "busy000")
 		}
 		agingWrites(t, c, agingKey(1), agingKey(2))
@@ -139,7 +141,7 @@ func TestLFUAgingAtTheLimit(t *testing.T) {
 
 	t.Run("a full cache keeps taking writes and stays inside max_memory", func(t *testing.T) {
 		c, _ := newAgingCache(t, 5, cache.LFUAging)
-		for i := range 2*lfuAgingInterval + 100 {
+		for i := range 2*lfu.AgingInterval + 100 {
 			agingWrites(t, c, agingKey(i%40))
 			if i%1000 == 0 {
 				require.LessOrEqual(t, len(resident(c)), 5, "write %d", i)
@@ -157,7 +159,7 @@ func TestLFUAgingKeepsItsBooksThroughManyAgings(t *testing.T) {
 	r := rand.New(rand.NewPCG(7, 13))
 	c, _ := newAgingCache(t, 6, cache.LFUAging)
 	written := 0
-	for step := 0; written < 4*lfuAgingInterval; step++ {
+	for step := 0; written < 4*lfu.AgingInterval; step++ {
 		key := agingKey(r.IntN(10))
 		switch op := r.IntN(10); {
 		case op < 5:
@@ -175,7 +177,7 @@ func TestLFUAgingKeepsItsBooksThroughManyAgings(t *testing.T) {
 	}
 }
 
-// The aging fires on the lfuAgingInterval-th write, counting new keys and
+// The aging fires on the lfu.AgingInterval-th write, counting new keys and
 // overwrites alike, so it can be placed exactly. Three keys are written first
 // (3 writes), then "busy" is overwritten n times, then two new keys, P and Q,
 // are written. The cache holds 3 keys. "hot" has been used once, so its count
@@ -186,7 +188,7 @@ func TestLFUAgingKeepsItsBooksThroughManyAgings(t *testing.T) {
 // the oldest of the tied. If it has not, hot still outranks P, so Q evicts P.
 // An aging that fires during P or Q itself is not seen, because a write picks
 // its victim before it counts. So hot is gone exactly when the aging fired
-// within the first 3+n writes, that is when n >= lfuAgingInterval-3.
+// within the first 3+n writes, that is when n >= lfu.AgingInterval-3.
 //
 // A policy that counts an overwrite twice fires early. At n = interval-4 it has
 // already aged hot, and the first case below fails. One that counts too few, or
@@ -205,10 +207,10 @@ func TestLFUAgingFiresAfterExactlyTheIntervalOfOverwrites(t *testing.T) {
 	}
 
 	t.Run("one write short of the interval, hot is still ahead", func(t *testing.T) {
-		assert.Equal(t, []string{"busy000", "hot0000", agingKey(2)}, probe(lfuAgingInterval-4))
+		assert.Equal(t, []string{"busy000", "hot0000", agingKey(2)}, probe(lfu.AgingInterval-4))
 	})
 	t.Run("on the interval, hot has faded and is the one to go", func(t *testing.T) {
-		assert.Equal(t, []string{"busy000", agingKey(1), agingKey(2)}, probe(lfuAgingInterval-3))
+		assert.Equal(t, []string{"busy000", agingKey(1), agingKey(2)}, probe(lfu.AgingInterval-3))
 	})
 }
 
@@ -216,45 +218,45 @@ func TestLFUAgingFiresAfterExactlyTheIntervalOfOverwrites(t *testing.T) {
 // their own. A key must reach the bucket it sits in by following the links that
 // joins leave behind, and a bucket in the chain must not itself have been joined
 // into another.
-func walkLFUAging(a *lfuAgingEv) ([]*entry, error) {
+func walkLFUAging(a *lfu.AgingEv) ([]*entry, error) {
 	var out []*entry
-	var prev *lfuBucket
+	var prev *core.Bucket
 	buckets := 0
-	for b := a.low; b != nil; b = b.higher {
+	for b := a.Low; b != nil; b = b.Higher {
 		switch {
-		case b.lower != prev:
-			return nil, fmt.Errorf("bucket %d has the wrong lower link", b.freq)
-		case prev != nil && b.freq <= prev.freq:
-			return nil, fmt.Errorf("bucket %d follows bucket %d", b.freq, prev.freq)
-		case a.buckets[b.freq] != b:
-			return nil, fmt.Errorf("bucket %d is not in the index", b.freq)
-		case b.q.n == 0:
-			return nil, fmt.Errorf("bucket %d is empty but still linked", b.freq)
-		case b.into != nil:
-			return nil, fmt.Errorf("bucket %d is linked in the chain and also joined into another", b.freq)
+		case b.Lower != prev:
+			return nil, fmt.Errorf("bucket %d has the wrong lower link", b.Freq)
+		case prev != nil && b.Freq <= prev.Freq:
+			return nil, fmt.Errorf("bucket %d follows bucket %d", b.Freq, prev.Freq)
+		case a.Buckets[b.Freq] != b:
+			return nil, fmt.Errorf("bucket %d is not in the index", b.Freq)
+		case b.Q.N == 0:
+			return nil, fmt.Errorf("bucket %d is empty but still linked", b.Freq)
+		case b.Into != nil:
+			return nil, fmt.Errorf("bucket %d is linked in the chain and also joined into another", b.Freq)
 		}
-		es, err := walkList(&b.q)
+		es, err := walkList(&b.Q)
 		if err != nil {
 			return nil, err
 		}
 		for _, e := range es {
-			root := e.bucket
-			for hops := 0; root != nil && root.into != nil; hops++ {
-				if hops > len(a.buckets)+len(es)+1<<16 {
-					return nil, fmt.Errorf("%q: the links of joined buckets form a loop", e.key)
+			root := e.Bucket
+			for hops := 0; root != nil && root.Into != nil; hops++ {
+				if hops > len(a.Buckets)+len(es)+1<<16 {
+					return nil, fmt.Errorf("%q: the links of joined buckets form a loop", e.Key)
 				}
-				root = root.into
+				root = root.Into
 			}
 			if root != b {
-				return nil, fmt.Errorf("%q sits in bucket %d but reaches another bucket", e.key, b.freq)
+				return nil, fmt.Errorf("%q sits in bucket %d but reaches another bucket", e.Key, b.Freq)
 			}
 		}
 		out = append(out, es...)
 		prev = b
 		buckets++
 	}
-	if buckets != len(a.buckets) {
-		return nil, fmt.Errorf("the chain has %d buckets, the index %d", buckets, len(a.buckets))
+	if buckets != len(a.Buckets) {
+		return nil, fmt.Errorf("the chain has %d buckets, the index %d", buckets, len(a.Buckets))
 	}
 	return out, nil
 }
@@ -271,7 +273,7 @@ func TestLFUAgingAKeyLeftAloneThroughAgingsCanStillBeReadAndDeleted(t *testing.T
 	agingWrites(t, c, "hotA000", "hotB000")
 	hits(c, "hotA000", "hotA000", "hotA000", "hotA000", "hotB000", "hotB000", "hotB000", "hotB000")
 	agingWrites(t, c, "busy000", "fill000")
-	for range 3 * lfuAgingInterval {
+	for range 3 * lfu.AgingInterval {
 		agingWrites(t, c, "busy000")
 	}
 	require.NoError(t, evictorBooks(c))

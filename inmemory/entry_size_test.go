@@ -12,7 +12,7 @@ import (
 func TestEntryStructFitsTheSizeEntryOverheadIsBuiltOn(t *testing.T) {
 	if got := unsafe.Sizeof(entry{}); got > entryStructBytes {
 		t.Fatalf("unsafe.Sizeof(entry{}) = %d bytes, more than entryStructBytes = %d, which entryOverhead (%d) is built on. "+
-			"Raise entryStructBytes to the allocator's next size class (and re-derive entryOverhead in evict.go), or take a field out of entry",
+			"Raise entryStructBytes to the allocator's next size class (and re-derive entryOverhead in entry_size.go), or take a field out of entry",
 			got, entryStructBytes, entryOverhead)
 	}
 }

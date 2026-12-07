@@ -1,4 +1,4 @@
-package inmemory
+package tests
 
 import (
 	"testing"
@@ -6,10 +6,11 @@ import (
 
 	cache "github.com/champ-isaac/layer1-cache-connector"
 	"github.com/champ-isaac/layer1-cache-connector/cachetest"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory"
 )
 
 func TestJSONHelpers(t *testing.T) {
 	cachetest.RunJSON(t, func(t *testing.T) cache.Cache {
-		return NewCache(New(WithCleanupInterval(time.Hour)))
+		return inmemory.NewCache(inmemory.New(inmemory.WithCleanupInterval(time.Hour)))
 	}, nil)
 }

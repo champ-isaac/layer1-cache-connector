@@ -8,6 +8,7 @@ import (
 	"time"
 
 	cache "github.com/champ-isaac/layer1-cache-connector"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/lfu"
 )
 
 // Two keys of two bytes each, and two value sizes. An entry costs
@@ -103,6 +104,15 @@ func TestFormalLimitedWrites(t *testing.T) {
 
 func flRun(t *testing.T, p cache.EvictionPolicy) {
 	var clockSecs int
+	var agingStart [3]*lfu.AgingEv
+	if p == cache.LFUAging {
+		for k := range agingStart {
+			agingStart[k] = new(lfu.AgingEv)
+			for i := 0; i < lfu.AgingInterval-1-k; i++ {
+				agingStart[k].Resized(nil, 0)
+			}
+		}
+	}
 	c := New(WithCleanupInterval(time.Hour))
 	defer func() { go func() { _ = c.Close() }() }()
 	c.now = func() time.Time { return time.Unix(1000+int64(clockSecs), 0) }
@@ -120,13 +130,16 @@ func flRun(t *testing.T, p cache.EvictionPolicy) {
 			c.lim = nil
 			WithMaxMemory(flMax)(c)
 			WithEvictionPolicy(p)(c)
-			// lfu-aging ages once per lfuAgingInterval writes, far more than a
+			// lfu-aging ages once per lfu.AgingInterval writes, far more than a
 			// sequence holds. Start its write counter just below the interval so the
 			// aging runs inside the sequence, at the 1st, 2nd or 3rd accepted write by
 			// turns. By the 2nd write the Get after step 1 has given the first key a
 			// higher count than the new one, so the aging then merges two lists.
-			if a, ok := c.lim.ev.(*lfuAgingEv); ok {
-				a.writes = lfuAgingInterval - 1 - uint64(n%3)
+			// The counter is unexported in package lfu, so the policy is replaced by a
+			// copy of one whose counter was advanced through Resized. Each copy is
+			// new: nothing but the counter has been touched.
+			if a, ok := c.lim.ev.(*lfu.AgingEv); ok {
+				*a = *agingStart[n%3]
 			}
 			c.mu.Unlock()
 			clockSecs = 0
@@ -233,19 +246,19 @@ func flInvariants(c *Client, r *flRef, swept bool) string {
 		return fmt.Sprintf("the limiter lists %d keys but the cache holds %d", len(l.all), len(c.data))
 	}
 	for key, e := range c.data {
-		if e.key != key || e.pos >= len(l.all) || l.all[e.pos] != e {
+		if e.Key != key || e.Pos >= len(l.all) || l.all[e.Pos] != e {
 			return fmt.Sprintf("the entry %s is not at its place in the list of all keys", key)
 		}
-		if e.size != int64(len(key)+len(e.value))+entryOverhead {
-			return fmt.Sprintf("the entry %s is accounted as %d bytes but holds %d", key, e.size, len(key)+len(e.value)+entryOverhead)
+		if e.Size != int64(len(key)+len(e.Value))+entryOverhead {
+			return fmt.Sprintf("the entry %s is accounted as %d bytes but holds %d", key, e.Size, len(key)+len(e.Value)+entryOverhead)
 		}
-		if !e.expires.IsZero() {
+		if !e.Expires.IsZero() {
 			ttls++
-			if e.vpos >= len(l.volatile) || l.volatile[e.vpos] != e {
+			if e.Vpos >= len(l.volatile) || l.volatile[e.Vpos] != e {
 				return fmt.Sprintf("the entry %s has a ttl but is not at its place in the list of keys with a ttl", key)
 			}
 		}
-		used += e.size
+		used += e.Size
 	}
 	switch {
 	case len(l.volatile) != ttls:

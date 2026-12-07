@@ -1,6 +1,7 @@
 package inmemory
 
 import (
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/twoQ"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -31,20 +32,20 @@ import (
 // The evicted keys are a, b, c, d, e and a.
 func TestTwoQKeepsKeysThatComeBackAndForgetsOneTimeKeys(t *testing.T) {
 	c, _ := newLimited(t, 3*unit, cache.TwoQ)
-	q := c.lim.ev.(*twoQEv)
+	q := c.lim.ev.(*twoQ.Ev)
 	put(t, c, "a", "a")
 	put(t, c, "b", "a", "b")
 	put(t, c, "c", "a", "b", "c")
 	put(t, c, "d", "b", "c", "d")
 	put(t, c, "a", "a", "c", "d")
-	require.Equal(t, "a", q.am.front.key, "a came back, so it is in Am")
+	require.Equal(t, "a", q.Am.Front.Key, "a came back, so it is in Am")
 	hits(c, "c")
 	put(t, c, "e", "a", "d", "e")
-	require.True(t, q.out.has("c"), "c was read in A1in and was evicted anyway")
+	require.True(t, ghostHas(&q.Out, "c"), "c was read in A1in and was evicted anyway")
 	put(t, c, "b", "a", "b", "e")
 	put(t, c, "d", "a", "b", "d")
-	require.Equal(t, "d", q.am.front.key, "d was a ghost, so it went to Am")
+	require.Equal(t, "d", q.Am.Front.Key, "d was a ghost, so it went to Am")
 	put(t, c, "f", "b", "d", "f")
-	require.False(t, q.out.has("a"), "a was evicted from Am and left no ghost")
+	require.False(t, ghostHas(&q.Out, "a"), "a was evicted from Am and left no ghost")
 	require.NoError(t, evictorBooks(c))
 }

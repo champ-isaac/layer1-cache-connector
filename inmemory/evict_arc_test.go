@@ -2,6 +2,7 @@ package inmemory
 
 import (
 	"fmt"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/evict/arc"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -31,25 +32,25 @@ import (
 // The evicted keys are b, c, a, d and b.
 func TestARCMovesItsTargetWhenAGhostComesBack(t *testing.T) {
 	c, _ := newLimited(t, 3*unit, cache.ARC)
-	a := c.lim.ev.(*arcEv)
+	a := c.lim.ev.(*arc.Ev)
 	put(t, c, "a", "a")
 	put(t, c, "b", "a", "b")
 	put(t, c, "c", "a", "b", "c")
 	hits(c, "a")
 	put(t, c, "d", "a", "c", "d")
-	require.True(t, a.b1.has("b"))
-	require.EqualValues(t, 0, a.p)
+	require.True(t, ghostHas(&a.B1, "b"))
+	require.EqualValues(t, 0, a.P)
 	put(t, c, "b", "a", "b", "d")
-	require.EqualValues(t, unit, a.p, "a ghost in B1 grows p by one entry")
-	require.True(t, a.b1.has("c"))
+	require.EqualValues(t, unit, a.P, "a ghost in B1 grows p by one entry")
+	require.True(t, ghostHas(&a.B1, "c"))
 	put(t, c, "e", "b", "d", "e")
-	require.True(t, a.b2.has("a"))
+	require.True(t, ghostHas(&a.B2, "a"))
 	put(t, c, "a", "a", "b", "e")
-	require.EqualValues(t, 0, a.p, "a ghost in B2 shrinks p by one entry")
-	require.True(t, a.b1.has("d"))
+	require.EqualValues(t, 0, a.P, "a ghost in B2 shrinks p by one entry")
+	require.True(t, ghostHas(&a.B1, "d"))
 	put(t, c, "c", "a", "c", "e")
-	require.EqualValues(t, unit, a.p)
-	require.True(t, a.b2.has("b"))
+	require.EqualValues(t, unit, a.P)
+	require.True(t, ghostHas(&a.B2, "b"))
 	require.NoError(t, evictorBooks(c))
 }
 
@@ -85,19 +86,19 @@ func TestARCKeepsKeysSeenTwiceThroughAScan(t *testing.T) {
 //	               Because a is a ghost in B2, T1 is evicted from: c goes, not b.
 func TestARCEvictsT1OnATieWhenTheKeyIsAGhostInB2(t *testing.T) {
 	c, _ := newLimited(t, 3*unit, cache.ARC)
-	a := c.lim.ev.(*arcEv)
+	a := c.lim.ev.(*arc.Ev)
 	put(t, c, "a", "a")
 	put(t, c, "b", "a", "b")
 	put(t, c, "c", "a", "b", "c")
 	hits(c, "a", "b")
-	a.p = unit
+	a.P = unit
 	put(t, c, "d", "b", "c", "d")
-	require.True(t, a.b2.has("a"))
+	require.True(t, ghostHas(&a.B2, "a"))
 	hits(c, "d")
-	a.p = 2 * unit
+	a.P = 2 * unit
 	put(t, c, "a", "a", "b", "d")
-	require.EqualValues(t, unit, a.p)
-	require.True(t, a.b1.has("c"), "c came from T1, so it is a ghost in B1")
+	require.EqualValues(t, unit, a.P)
+	require.True(t, ghostHas(&a.B1, "c"), "c came from T1, so it is a ghost in B1")
 	require.NoError(t, evictorBooks(c))
 }
 
@@ -105,9 +106,9 @@ func TestARCEvictsT1OnATieWhenTheKeyIsAGhostInB2(t *testing.T) {
 // leaves no room for a ghost in B1, and the keys it pushes out are forgotten.
 func TestARCKeepsNoGhostsAfterAPureScan(t *testing.T) {
 	c, _ := newLimited(t, 3*unit, cache.ARC)
-	a := c.lim.ev.(*arcEv)
+	a := c.lim.ev.(*arc.Ev)
 	for i := range 20 {
 		set(t, c, fmt.Sprintf("s%d", i), "v", 0)
-		require.Zero(t, a.b1.len()+a.b2.len(), "after %d writes of keys seen once", i+1)
+		require.Zero(t, a.B1.Len()+a.B2.Len(), "after %d writes of keys seen once", i+1)
 	}
 }
