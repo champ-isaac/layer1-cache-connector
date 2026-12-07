@@ -9,7 +9,7 @@ set -u
 SKILL="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$SKILL/../../.." && pwd)"
 SYNC="$(sed -n 's/^sync-commit: //p' "$SKILL/SKILL.md" | head -1)"
-COVERED="inmemory/client.go inmemory/options.go inmemory/janitor.go inmemory/entry.go inmemory/entry_size.go inmemory/limiter.go inmemory/limited_set.go inmemory/ranking.go inmemory/evictor.go inmemory/adapter.go inmemory/factory.go inmemory/internal/core/entry.go inmemory/internal/core/list.go inmemory/evict/fifo/evict_fifo.go inmemory/evict/lru/evict_lru.go inmemory/evict/clock/evict_clock.go inmemory/evict/sieve/evict_sieve.go inmemory/evict/lfu/evict_lfu.go inmemory/evict/lfu/evict_lfu_aging.go inmemory/evict/slru/evict_slru.go inmemory/evict/twoQ/evict_2q.go inmemory/evict/s3fifo/evict_s3fifo.go inmemory/evict/arc/evict_arc.go inmemory/evict/ghost/evict_ghost.go"
+COVERED="inmemory/client.go inmemory/options.go inmemory/janitor.go inmemory/entry.go inmemory/entry_size.go inmemory/limiter.go inmemory/limited_set.go inmemory/ranking.go inmemory/evictor.go inmemory/adapter.go inmemory/factory.go inmemory/internal/core/entry.go inmemory/internal/core/list.go inmemory/internal/evict/fifo/evict_fifo.go inmemory/internal/evict/lru/evict_lru.go inmemory/internal/evict/clock/evict_clock.go inmemory/internal/evict/sieve/evict_sieve.go inmemory/internal/evict/lfu/evict_lfu.go inmemory/internal/evict/lfu/evict_lfu_aging.go inmemory/internal/evict/slru/evict_slru.go inmemory/internal/evict/twoQ/evict_2q.go inmemory/internal/evict/s3fifo/evict_s3fifo.go inmemory/internal/evict/arc/evict_arc.go inmemory/internal/evict/ghost/evict_ghost.go"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 cd "$REPO"
@@ -94,20 +94,20 @@ case "${1:-}" in
     mutate "limited: a volatile policy may evict a key that has no ttl"      inmemory/ranking.go 's/if !l\.spec\.Evictable\(false\) \{/if false {/' || bad=1
     # the local policies behind the evictor seam: with 2 keys only these break rules every order shares
     mutate "local: a key that leaves the cache is not removed from the policy" inmemory/limiter.go 's/\tif l\.ev != nil \{\n\t\tl\.ev\.Remove\(e\)\n\t\}\n//' || bad=1
-    mutate "local: a write may evict the key it is replacing"                inmemory/evict/fifo/evict_fifo.go 's/return f\.Q\.OldestExcept\(keep\)/return f.Q.Back/' || bad=1
-    mutate "local: the sieve hand evicts a key it was told to keep"          inmemory/evict/sieve/evict_sieve.go 's/if e != keep \{/if true {/' || bad=1
-    mutate "local: lfu evicts the key it is replacing"                       inmemory/evict/lfu/evict_lfu.go 's/if v := b\.Q\.OldestExcept\(keep\); v != nil \{/if v := b.Q.Back; v != nil {/' || bad=1
-    mutate "local: arc may evict the key it is replacing"                    inmemory/evict/arc/evict_arc.go 's/\} else \{\n\t\tif v = a\.T2\.OldestExcept\(keep\); v == nil \{/} else {\n\t\tif v = a.T2.Back; v == nil {/' || bad=1
-    mutate "local: s3-fifo may evict the key it is replacing"                inmemory/evict/s3fifo/evict_s3fifo.go 's/t := s\.Small\.OldestExcept\(keep\)/t := s.Small.Back/' || bad=1
+    mutate "local: a write may evict the key it is replacing"                inmemory/internal/evict/fifo/evict_fifo.go 's/return f\.Q\.OldestExcept\(keep\)/return f.Q.Back/' || bad=1
+    mutate "local: the sieve hand evicts a key it was told to keep"          inmemory/internal/evict/sieve/evict_sieve.go 's/if e != keep \{/if true {/' || bad=1
+    mutate "local: lfu evicts the key it is replacing"                       inmemory/internal/evict/lfu/evict_lfu.go 's/if v := b\.Q\.OldestExcept\(keep\); v != nil \{/if v := b.Q.Back; v != nil {/' || bad=1
+    mutate "local: arc may evict the key it is replacing"                    inmemory/internal/evict/arc/evict_arc.go 's/\} else \{\n\t\tif v = a\.T2\.OldestExcept\(keep\); v == nil \{/} else {\n\t\tif v = a.T2.Back; v == nil {/' || bad=1
+    mutate "local: s3-fifo may evict the key it is replacing"                inmemory/internal/evict/s3fifo/evict_s3fifo.go 's/t := s\.Small\.OldestExcept\(keep\)/t := s.Small.Back/' || bad=1
     # lfu-aging: check 6 starts its write counter just below the interval, so these run through age()
-    mutate "local: lfu-aging drops the keys of a list it merges"             inmemory/evict/lfu/evict_lfu_aging.go 's/kept\.Q\.Prepend\(&b\.Q\)/_ = kept/' || bad=1
-    mutate "local: lfu-aging joins a list without a link to the one it joined (b.Into = kept removed)" inmemory/evict/lfu/evict_lfu_aging.go 's/\t\t\tb\.Into = kept\n//' || bad=1
-    mutate "local: lfu-aging does not move a key to its new list on a hit (e.Bucket = nb removed)"     inmemory/evict/lfu/evict_lfu_aging.go 's/\te\.Bucket = nb\n//' || bad=1
+    mutate "local: lfu-aging drops the keys of a list it merges"             inmemory/internal/evict/lfu/evict_lfu_aging.go 's/kept\.Q\.Prepend\(&b\.Q\)/_ = kept/' || bad=1
+    mutate "local: lfu-aging joins a list without a link to the one it joined (b.Into = kept removed)" inmemory/internal/evict/lfu/evict_lfu_aging.go 's/\t\t\tb\.Into = kept\n//' || bad=1
+    mutate "local: lfu-aging does not move a key to its new list on a hit (e.Bucket = nb removed)"     inmemory/internal/evict/lfu/evict_lfu_aging.go 's/\te\.Bucket = nb\n//' || bad=1
     # with 2 keys and one aging per sequence a link chain is never longer than one, and a chain shared by two
     # keys needs 3 keys, so check 6 cannot see these two. Only the repo's unit tests judge them.
     export UNIT='LFUAging|LocalPolic'
-    mutate "unit: lfu-aging breaks the path compression of a link chain (b.Into = nil)" inmemory/evict/lfu/evict_lfu_aging.go 's/\t\tb\.Into = root\n/\t\tb.Into = nil\n/' || bad=1
-    mutate "unit: lfu-aging does not put an aged list back in its index"    inmemory/evict/lfu/evict_lfu_aging.go 's/\t\t\ta\.Buckets\[freq\] = b\n//' || bad=1
+    mutate "unit: lfu-aging breaks the path compression of a link chain (b.Into = nil)" inmemory/internal/evict/lfu/evict_lfu_aging.go 's/\t\tb\.Into = root\n/\t\tb.Into = nil\n/' || bad=1
+    mutate "unit: lfu-aging does not put an aged list back in its index"    inmemory/internal/evict/lfu/evict_lfu_aging.go 's/\t\t\ta\.Buckets\[freq\] = b\n//' || bad=1
     exit $bad ;;
   drift) drift ;;
   *) sed -n 2,7p "$0"; exit 2 ;;
