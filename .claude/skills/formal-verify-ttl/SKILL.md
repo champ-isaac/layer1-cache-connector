@@ -1,7 +1,7 @@
 ---
 name: formal-verify-ttl
 description: Exhaustively checks the TTL promise of layer1-cache-connector, that a value stored with a positive ttl lives exactly that long and a value stored with ttl 0 or less never expires. Also checks that the inmemory cleanup interval can never be zero or negative, and that the background janitor sweeps and stops. Also checks the inmemory write under a memory limit, setLimited with its eviction policies and its reclaim of expired keys. Covers the inmemory Client (Set, TrySet, Get, Delete, sweep, WithCleanupInterval, janitor, Close, setLimited). The memcached ttl check lives in the layer2-cache-connector module. Use after any change to a file under inmemory/ (client.go, options.go, janitor.go, limited_set.go, limiter.go, ranking.go, evictor.go, adapter.go, factory.go, internal/core or evict/<policy>), and before trusting a green unit test on expiry.
-sync-commit: 07d9d0bbe9bd45b2fba21bb7edca7c70b36470ad
+sync-commit: 45a5e8178d4064adb21a61f33828b66a51a81d6d
 ---
 
 # Formal check of the layer1-cache-connector TTL promise
