@@ -4,7 +4,7 @@ Part of the [layer1-cache-connector README](../README.md).
 
 ## What it does for your project
 
-- **One interface for tests and production.** Use the in-memory backend in tests and local development. A backend from layer 2 can take its place in production without a code change.
+- **One interface for tests and production.** Use the in-memory backend in tests and local development. A backend from layer 2 ([layer2-cache-connector](https://github.com/champ-isaac/layer2-cache-connector): Redis, Valkey and Memcached) can take its place in production without a code change.
 - **A cache that cannot grow without a bound.** The in-memory backend has a default limit of 256 MB with the `allkeys-lru` policy. Eighteen eviction policies are available through two settings, `max_memory` and `eviction_policy`. Eight are the Redis policies. Ten are exact algorithms that only this module runs (see [Local policies](eviction.md#local-policies)). A write that does not fit returns `cache.ErrOutOfMemory`.
 - **One place for connection settings.** Other programs load them through this module and do not define their own.
 - **Mistakes show up at start-up.** The config file is strict, so a typo or a bad value fails before the first request. Errors never contain the DSN, so a password does not reach your logs.
@@ -19,6 +19,7 @@ Two things to know first. The in-memory backend is per process, so it is not for
 |---|---|
 | `cache` (root) | The `Cache` interface (`Get`, `Set`, `Delete`, `Ping`, `Close`), `ErrNotFound`, and the registry: `FromFile(ctx, path)`, `ReadConfig(path)`, `FromConfig(ctx, Config)`, `Config.DriverName()`, `Open(ctx, dsn)`, `FromEnv(ctx)`, `Register`, `Backends`, and the memory limit types `Limits`, `EvictionPolicy`, `ErrOutOfMemory`. Also `SetJSON` and `GetJSON` |
 | `inmemory` | Process-local map with TTL, swept in the background, with an optional memory limit and eighteen eviction policies. Scheme `inmemory` |
+| `inmemory/internal/core`, `inmemory/internal/evict/<policy>` | The entry types and one package for each local eviction policy. They are `internal`, so no code outside `inmemory` can import them. You choose a policy with `eviction_policy`, not by import |
 | `cachetest` | The behaviour every backend must have, run from each backend's tests |
 
 The root package has no backend dependency. Each backend registers itself in `init`, like a `database/sql` driver. Import the backend package to compile it in and choose it at run time:
@@ -66,7 +67,7 @@ Values are `[]byte`. A returned slice is yours to modify. Every backend passes t
 |---|---|
 | in-memory | `inmemory:` or `inmemory:?cleanup_interval=30s` or `inmemory:?max_memory=64mb&eviction_policy=allkeys-lru` |
 
-An error from `Open` never contains the DSN, because it can hold a password. A backend from layer 2 defines its own DSN format. The registry passes `max_memory` and `eviction_policy` to it as query parameters.
+An error from `Open` never contains the DSN, because it can hold a password. The Redis, Valkey and Memcached DSNs are defined and documented in [layer2-cache-connector](https://github.com/champ-isaac/layer2-cache-connector), not here. The registry passes `max_memory` and `eviction_policy` to it as query parameters.
 
 ### Environment
 
@@ -79,12 +80,12 @@ An error from `Open` never contains the DSN, because it can hold a password. A b
 | `CACHE_MAX_MEMORY` | memory limit, for example `64mb`; same meaning as `max_memory` in the config file | `256mb` on `inmemory` |
 | `CACHE_EVICTION_POLICY` | one of the eighteen policies; same meaning as `eviction_policy` | `allkeys-lru` with the default limit, `noeviction` with a `max_memory` you set |
 
-Values are trimmed. A backend from layer 2 reads further variables of its own, such as the server address.
+Values are trimmed. A backend from layer 2 reads further variables of its own, such as the server address. See [layer2-cache-connector](https://github.com/champ-isaac/layer2-cache-connector).
 
 ### Backend differences
 
 - **In-memory** is per process. It is for tests, local development and single-instance use, not for sharing between replicas. It enforces the memory limit and the eviction policy itself.
-- Backends from layer 2 differ in details such as key rules and TTL rounding. Their README lists them.
+- Backends from layer 2 differ in details such as key rules and TTL rounding. The README of [layer2-cache-connector](https://github.com/champ-isaac/layer2-cache-connector) lists them.
 - Anything beyond the five methods is on the backend's own client type.
 
 ## Choosing the driver from a config file
@@ -160,7 +161,7 @@ The driver is chosen once, when the program starts. Changing the file while the 
 
 ### Adding a backend
 
-Write a type that implements `cache.Cache` and register a factory in `init`. This is how layer2-cache-connector adds Redis, Valkey and Memcached:
+Write a type that implements `cache.Cache` and register a factory in `init`. This is how [layer2-cache-connector](https://github.com/champ-isaac/layer2-cache-connector) adds Redis, Valkey and Memcached:
 
 ```go
 func init() { cache.Register("mystore", func(ctx context.Context, u *url.URL) (cache.Cache, error) { ... }) }

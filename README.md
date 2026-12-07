@@ -41,19 +41,19 @@ sequenceDiagram
     App->>Client: Set(key, value, ttl)
     Client->>Client: write lock
     loop while the entry does not fit
-        Client->>Evictor: victim(keep), expired keys first
+        Client->>Evictor: Victim(keep), expired keys first
         alt no victim
             Client-->>App: ErrOutOfMemory, old value kept
         else a key
-            Client->>Evictor: remove(key)
+            Client->>Evictor: Remove(key)
         end
     end
-    Client->>Evictor: add (new key) or hit (overwrite)
+    Client->>Evictor: Add (new key) or Hit (overwrite)
     App->>Client: Get(key)
-    Client->>Evictor: hit(key) under the read lock, if a limit is set
+    Client->>Evictor: Hit(key) under the read lock, if a limit is set
 ```
 
-The eight Redis policies (`noeviction`, `allkeys-` and `volatile-` with `lru`, `lfu`, `random`, and `volatile-ttl`) sample:
+`inmemory` runs the eight policies that Redis names (`noeviction`, `allkeys-` and `volatile-` with `lru`, `lfu`, `random`, and `volatile-ttl`) by sampling. How the Redis, Valkey and Memcached backends treat these settings is documented in [layer2-cache-connector](https://github.com/champ-isaac/layer2-cache-connector). The sampling:
 
 ```mermaid
 flowchart LR
@@ -67,11 +67,21 @@ X -- yes --> E[evict it]
 X -- no --> R[evict best by rank]
 ```
 
-Ten more policies are exact, run only in `inmemory`, and each is one file behind this seam:
+Ten more policies are exact and run only in `inmemory`. Each is one package under `inmemory/internal/evict/<policy>` behind this seam (`fifo.Ev`, `lru.Ev`, and so on):
 
 ```mermaid
 classDiagram
-class evictor{<<interface>> add hit remove victim}
+class evictor{<<interface>> Add Hit Remove Victim}
+class fifoEv["fifo.Ev"]
+class lruEv["lru.Ev"]
+class clockEv["clock.Ev"]
+class sieveEv["sieve.Ev"]
+class lfuEv["lfu.Ev"]
+class lfuAgingEv["lfu.AgingEv"]
+class slruEv["slru.Ev"]
+class twoQEv["twoQ.Ev"]
+class s3Ev["s3fifo.Ev"]
+class arcEv["arc.Ev"]
 evictor <|.. fifoEv
 evictor <|.. lruEv
 evictor <|.. clockEv
