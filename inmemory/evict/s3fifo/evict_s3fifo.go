@@ -1,6 +1,11 @@
-package inmemory
+package s3fifo
 
-// s3Ev is S3-FIFO (Yang et al., SOSP 2023). It is three FIFO queues and no
+import (
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/ghost"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/core"
+)
+
+// Ev is S3-FIFO (Yang et al., SOSP 2023). It is three FIFO queues and no
 // lock on a read. A new key enters the small queue, a tenth of max_memory. A
 // key evicted from small leaves its name in a ghost queue. A key written again
 // while it is a ghost enters the main queue directly.
@@ -16,73 +21,73 @@ package inmemory
 //
 // The small queue holds at least one key even when a tenth of max_memory is
 // less than that. The ghost queue holds up to as many names as the cache has keys.
-type s3Ev struct {
-	lim         *limiter
-	small, main list
-	smallSize   int64
-	ghost       ghostQ
-	pending     *entry // the key victim chose, so remove knows it is an eviction
+type Ev struct {
+	Limit       *int64 // the cache limit, max_memory. A pointer, because WithMaxMemory may come after the policy is made
+	Small, Main core.List
+	SmallSize   int64
+	Ghost       ghost.Queue
+	pending     *core.Entry // the key victim chose, so remove knows it is an eviction
 }
 
 const (
-	segSmall uint8 = iota
-	segMain
+	SegSmall uint8 = iota
+	SegMain
 )
 
-const s3MaxFreq = 3
+const MaxFreq = 3
 
-func (s *s3Ev) add(e *entry) {
-	e.freq.Store(0)
-	if _, ghost := s.ghost.take(e.key); ghost {
-		e.seg = segMain
-		s.main.pushFront(e)
+func (s *Ev) Add(e *core.Entry) {
+	e.Freq.Store(0)
+	if _, ghost := s.Ghost.Take(e.Key); ghost {
+		e.Seg = SegMain
+		s.Main.PushFront(e)
 	} else {
-		e.seg = segSmall
-		s.small.pushFront(e)
-		s.smallSize += e.size
+		e.Seg = SegSmall
+		s.Small.PushFront(e)
+		s.SmallSize += e.Size
 	}
-	s.ghost.trim(max(1, s.small.n+s.main.n))
+	s.Ghost.Trim(max(1, s.Small.N+s.Main.N))
 }
 
-func (s *s3Ev) hit(e *entry) {
+func (s *Ev) Hit(e *core.Entry) {
 	for {
-		f := e.freq.Load()
-		if f >= s3MaxFreq || e.freq.CompareAndSwap(f, f+1) {
+		f := e.Freq.Load()
+		if f >= MaxFreq || e.Freq.CompareAndSwap(f, f+1) {
 			return
 		}
 	}
 }
 
-func (s *s3Ev) resized(e *entry, delta int64) {
-	if e.seg == segSmall {
-		s.smallSize += delta
+func (s *Ev) Resized(e *core.Entry, delta int64) {
+	if e.Seg == SegSmall {
+		s.SmallSize += delta
 	}
 }
 
-func (s *s3Ev) remove(e *entry) {
-	if e.seg == segSmall {
-		s.small.remove(e)
-		s.smallSize -= e.size
+func (s *Ev) Remove(e *core.Entry) {
+	if e.Seg == SegSmall {
+		s.Small.Remove(e)
+		s.SmallSize -= e.Size
 	} else {
-		s.main.remove(e)
+		s.Main.Remove(e)
 	}
 	if e == s.pending {
 		s.pending = nil
-		if e.seg == segSmall {
-			s.ghost.push(e.key, e.size)
+		if e.Seg == SegSmall {
+			s.Ghost.Push(e.Key, e.Size)
 		}
 	}
 }
 
-func (s *s3Ev) victim(keep *entry) *entry {
-	n := s.small.n + s.main.n
+func (s *Ev) Victim(keep *core.Entry) *core.Entry {
+	n := s.Small.N + s.Main.N
 	if n == 0 || n == 1 && keep != nil {
 		return nil
 	}
 	// Each step moves a key or finds the victim. A key moves at most three
 	// times in main and once from small, so this bound is never reached.
 	for range 8*n + 8 {
-		small := s.small.n > 1 && s.smallSize > s.lim.max/10 || s.main.n == 0
+		small := s.Small.N > 1 && s.SmallSize > *s.Limit/10 || s.Main.N == 0
 		v, moved := s.step(small, keep)
 		if v == nil && !moved {
 			v, moved = s.step(!small, keep)
@@ -100,29 +105,29 @@ func (s *s3Ev) victim(keep *entry) *entry {
 
 // step looks at the oldest key of small or main. It returns the victim, or
 // moved when it only moved a key, or neither when that queue holds nothing but keep.
-func (s *s3Ev) step(small bool, keep *entry) (victim *entry, moved bool) {
+func (s *Ev) step(small bool, keep *core.Entry) (victim *core.Entry, moved bool) {
 	if small {
-		t := s.small.oldestExcept(keep)
+		t := s.Small.OldestExcept(keep)
 		switch {
 		case t == nil:
 			return nil, false
-		case t.freq.Load() > 1:
-			s.small.remove(t)
-			s.smallSize -= t.size
-			t.seg = segMain
-			s.main.pushFront(t)
+		case t.Freq.Load() > 1:
+			s.Small.Remove(t)
+			s.SmallSize -= t.Size
+			t.Seg = SegMain
+			s.Main.PushFront(t)
 			return nil, true
 		}
 		return t, false
 	}
-	t := s.main.oldestExcept(keep)
+	t := s.Main.OldestExcept(keep)
 	switch {
 	case t == nil:
 		return nil, false
-	case t.freq.Load() > 0:
-		s.main.remove(t)
-		t.freq.Store(t.freq.Load() - 1)
-		s.main.pushFront(t)
+	case t.Freq.Load() > 0:
+		s.Main.Remove(t)
+		t.Freq.Store(t.Freq.Load() - 1)
+		s.Main.PushFront(t)
 		return nil, true
 	}
 	return t, false

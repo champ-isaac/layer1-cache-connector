@@ -34,7 +34,7 @@ func TestLFUEvictsTheLeastUsedThenTheOldest(t *testing.T) {
 	put(t, c, "f", "a", "e", "f")
 	put(t, c, "g", "a", "e", "g")
 	require.NoError(t, evictorBooks(c))
-	require.EqualValues(t, 3, c.data["a"].freq.Load(), "a was written once and read twice")
+	require.EqualValues(t, 3, c.data["a"].Freq.Load(), "a was written once and read twice")
 }
 
 // An overwrite counts as a use, so a key that is rewritten often is not evicted

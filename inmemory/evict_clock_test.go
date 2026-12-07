@@ -1,6 +1,7 @@
 package inmemory
 
 import (
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/clock"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -37,7 +38,7 @@ func TestClockGivesAReadKeyASecondChance(t *testing.T) {
 	hits(c, "a", "d", "f")
 	put(t, c, "g", "d", "f", "g")
 	require.NoError(t, evictorBooks(c))
-	require.Equal(t, "d", c.lim.ev.(*clockEv).hand.key, "the hand rests on the key after the one evicted")
+	require.Equal(t, "d", c.lim.ev.(*clock.Ev).Hand.Key, "the hand rests on the key after the one evicted")
 }
 
 // With no key read, the hand takes the keys in the order they were stored, as

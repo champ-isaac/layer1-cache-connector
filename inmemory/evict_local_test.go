@@ -3,6 +3,17 @@ package inmemory
 import (
 	"errors"
 	"fmt"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/arc"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/clock"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/fifo"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/ghost"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/lfu"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/lru"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/s3fifo"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/sieve"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/slru"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/twoQ"
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/internal/core"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -51,43 +62,43 @@ func hits(c *Client, keys ...string) {
 func walkList(q *list) ([]*entry, error) {
 	var out []*entry
 	var prev *entry
-	for e := q.front; e != nil; e = e.next {
-		if e.prev != prev {
-			return nil, fmt.Errorf("%q.prev is not the key in front of it", e.key)
+	for e := q.Front; e != nil; e = e.Next {
+		if e.Prev != prev {
+			return nil, fmt.Errorf("%q.prev is not the key in front of it", e.Key)
 		}
 		out = append(out, e)
 		prev = e
-		if len(out) > q.n {
-			return nil, fmt.Errorf("the list holds more than its count of %d, it has a cycle", q.n)
+		if len(out) > q.N {
+			return nil, fmt.Errorf("the list holds more than its count of %d, it has a cycle", q.N)
 		}
 	}
 	switch {
-	case q.back != prev:
+	case q.Back != prev:
 		return nil, fmt.Errorf("back is not the last key of the list")
-	case len(out) != q.n:
-		return nil, fmt.Errorf("the list holds %d keys, its count is %d", len(out), q.n)
+	case len(out) != q.N:
+		return nil, fmt.Errorf("the list holds %d keys, its count is %d", len(out), q.N)
 	}
 	return out, nil
 }
 
-func walkRing(r *clockEv) ([]*entry, error) {
-	if r.n == 0 {
-		if r.hand != nil {
+func walkRing(r *clock.Ev) ([]*entry, error) {
+	if r.N == 0 {
+		if r.Hand != nil {
 			return nil, fmt.Errorf("an empty ring has a hand")
 		}
 		return nil, nil
 	}
 	var out []*entry
-	e := r.hand
-	for range r.n {
-		if e == nil || e.next == nil || e.next.prev != e {
+	e := r.Hand
+	for range r.N {
+		if e == nil || e.Next == nil || e.Next.Prev != e {
 			return nil, fmt.Errorf("the ring is broken after %d keys", len(out))
 		}
 		out = append(out, e)
-		e = e.next
+		e = e.Next
 	}
-	if e != r.hand {
-		return nil, fmt.Errorf("the ring does not close after %d keys", r.n)
+	if e != r.Hand {
+		return nil, fmt.Errorf("the ring does not close after %d keys", r.N)
 	}
 	return out, nil
 }
@@ -100,67 +111,65 @@ func evictorBooks(c *Client) error {
 	var got []*entry
 	var err error
 	switch ev := c.lim.ev.(type) {
-	case *fifoEv:
-		got, err = walkList(&ev.q)
-	case *lruEv:
-		got, err = walkList(&ev.q)
-	case *clockEv:
+	case *fifo.Ev:
+		got, err = walkList(&ev.Q)
+	case *lru.Ev:
+		got, err = walkList(&ev.Q)
+	case *clock.Ev:
 		got, err = walkRing(ev)
-	case *sieveEv:
-		got, err = walkList(&ev.q)
-		if err == nil && ev.hand != nil && !slices.Contains(got, ev.hand) {
+	case *sieve.Ev:
+		got, err = walkList(&ev.Q)
+		if err == nil && ev.Hand != nil && !slices.Contains(got, ev.Hand) {
 			err = fmt.Errorf("the sieve hand points at a key that is not in the queue")
 		}
-	case *lfuEv:
+	case *lfu.Ev:
 		got, err = walkLFU(ev)
-	case *lfuAgingEv:
+	case *lfu.AgingEv:
 		got, err = walkLFUAging(ev)
-	case *slruEv:
+	case *slru.Ev:
 		var prob, prot []*entry
-		if prob, err = walkList(&ev.prob); err == nil {
-			prot, err = walkList(&ev.prot)
+		if prob, err = walkList(&ev.Prob); err == nil {
+			prot, err = walkList(&ev.Prot)
 		}
-		err = errors.Join(err, segIs(prob, segProbation, "probation"), segIs(prot, segProtected, "protected"),
-			sizeIs("protSize", ev.protSize, prot))
-		if ev.protSize > ev.protCap() {
-			err = errors.Join(err, fmt.Errorf("protected holds %d bytes, over its cap of %d", ev.protSize, ev.protCap()))
+		err = errors.Join(err, segIs(prob, slru.SegProbation, "probation"), segIs(prot, slru.SegProtected, "protected"),
+			sizeIs("protSize", ev.ProtSize, prot))
+		if ev.ProtSize > ev.ProtCap() {
+			err = errors.Join(err, fmt.Errorf("protected holds %d bytes, over its cap of %d", ev.ProtSize, ev.ProtCap()))
 		}
 		got = append(prob, prot...)
-	case *twoQEv:
+	case *twoQ.Ev:
 		var in, am []*entry
-		if in, err = walkList(&ev.in); err == nil {
-			am, err = walkList(&ev.am)
+		if in, err = walkList(&ev.In); err == nil {
+			am, err = walkList(&ev.Am)
 		}
-		err = errors.Join(err, segIs(in, segIn, "A1in"), segIs(am, segAm, "Am"), sizeIs("inSize", ev.inSize, in),
-			ghostOK(c, "A1out", &ev.out))
+		err = errors.Join(err, segIs(in, twoQ.SegIn, "A1in"), segIs(am, twoQ.SegAm, "Am"), sizeIs("inSize", ev.InSize, in),
+			ghostOK(c, "A1out", &ev.Out))
 		got = append(in, am...)
-	case *s3Ev:
+	case *s3fifo.Ev:
 		var small, main []*entry
-		if small, err = walkList(&ev.small); err == nil {
-			main, err = walkList(&ev.main)
+		if small, err = walkList(&ev.Small); err == nil {
+			main, err = walkList(&ev.Main)
 		}
-		err = errors.Join(err, segIs(small, segSmall, "small"), segIs(main, segMain, "main"),
-			sizeIs("smallSize", ev.smallSize, small), ghostOK(c, "ghost", &ev.ghost))
+		err = errors.Join(err, segIs(small, s3fifo.SegSmall, "small"), segIs(main, s3fifo.SegMain, "main"),
+			sizeIs("smallSize", ev.SmallSize, small), ghostOK(c, "ghost", &ev.Ghost))
 		for _, e := range append(small, main...) {
-			if f := e.freq.Load(); f > s3MaxFreq {
-				err = errors.Join(err, fmt.Errorf("%q has count %d, over %d", e.key, f, s3MaxFreq))
+			if f := e.Freq.Load(); f > s3fifo.MaxFreq {
+				err = errors.Join(err, fmt.Errorf("%q has count %d, over %d", e.Key, f, s3fifo.MaxFreq))
 			}
 		}
 		got = append(small, main...)
-	case *arcEv:
+	case *arc.Ev:
 		var t1, t2 []*entry
-		if t1, err = walkList(&ev.t1); err == nil {
-			t2, err = walkList(&ev.t2)
+		if t1, err = walkList(&ev.T1); err == nil {
+			t2, err = walkList(&ev.T2)
 		}
-		err = errors.Join(err, segIs(t1, segT1, "T1"), segIs(t2, segT2, "T2"), sizeIs("t1Size", ev.t1Size, t1),
-			ghostOK(c, "B1", &ev.b1), ghostOK(c, "B2", &ev.b2))
-		for k := range ev.b1.m {
-			if _, both := ev.b2.m[k]; both {
-				err = errors.Join(err, fmt.Errorf("%q is a ghost in B1 and in B2", k))
-			}
+		err = errors.Join(err, segIs(t1, arc.SegT1, "T1"), segIs(t2, arc.SegT2, "T2"), sizeIs("t1Size", ev.T1Size, t1),
+			ghostOK(c, "B1", &ev.B1), ghostOK(c, "B2", &ev.B2))
+		if e := ev.B1.Check(func(k string) bool { return ghostHas(&ev.B2, k) }); e != nil {
+			err = errors.Join(err, fmt.Errorf("a ghost in B1 is also in B2: %w", e))
 		}
-		if ev.p < 0 || ev.p > ev.lim.max {
-			err = errors.Join(err, fmt.Errorf("p is %d, outside 0 to %d", ev.p, ev.lim.max))
+		if ev.P < 0 || ev.P > *ev.Limit {
+			err = errors.Join(err, fmt.Errorf("p is %d, outside 0 to %d", ev.P, *ev.Limit))
 		}
 		got = append(t1, t2...)
 	default:
@@ -172,11 +181,11 @@ func evictorBooks(c *Client) error {
 	seen := map[*entry]bool{}
 	for _, e := range got {
 		if seen[e] {
-			return fmt.Errorf("%q is listed twice", e.key)
+			return fmt.Errorf("%q is listed twice", e.Key)
 		}
 		seen[e] = true
-		if c.data[e.key] != e {
-			return fmt.Errorf("%q is listed but is not in the map", e.key)
+		if c.data[e.Key] != e {
+			return fmt.Errorf("%q is listed but is not in the map", e.Key)
 		}
 	}
 	if len(got) != len(c.data) {
@@ -185,15 +194,15 @@ func evictorBooks(c *Client) error {
 	return nil
 }
 
-func (g *ghostQ) has(key string) bool {
-	_, ok := g.size(key)
+func ghostHas(g *ghost.Queue, key string) bool {
+	_, ok := g.Size(key)
 	return ok
 }
 
 func segIs(es []*entry, seg uint8, name string) error {
 	for _, e := range es {
-		if e.seg != seg {
-			return fmt.Errorf("%q is on the %s list but is marked seg %d", e.key, name, e.seg)
+		if e.Seg != seg {
+			return fmt.Errorf("%q is on the %s list but is marked seg %d", e.Key, name, e.Seg)
 		}
 	}
 	return nil
@@ -202,7 +211,7 @@ func segIs(es []*entry, seg uint8, name string) error {
 func sizeIs(name string, got int64, es []*entry) error {
 	var sum int64
 	for _, e := range es {
-		sum += e.size
+		sum += e.Size
 	}
 	if got != sum {
 		return fmt.Errorf("%s is %d, the keys on the list add up to %d", name, got, sum)
@@ -212,63 +221,55 @@ func sizeIs(name string, got int64, es []*entry) error {
 
 // ghostOK checks a ghost list against itself and against the cache. A ghost is
 // a key that left the cache, so it must not also be in the map.
-func ghostOK(c *Client, name string, g *ghostQ) error {
-	if g.len() != len(g.m) {
-		return fmt.Errorf("%s has %d in its list and %d in its index", name, g.len(), len(g.m))
-	}
-	for k, el := range g.m {
-		if el.Value.(ghostEnt).key != k {
-			return fmt.Errorf("%s indexes %q at another key", name, k)
-		}
-		if _, live := c.data[k]; live {
-			return fmt.Errorf("%q is a ghost in %s and is also in the cache", k, name)
-		}
+func ghostOK(c *Client, name string, g *ghost.Queue) error {
+	if err := g.Check(func(k string) bool { _, ok := c.data[k]; return ok }); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	return nil
 }
 
-func walkLFU(l *lfuEv) ([]*entry, error) {
+func walkLFU(l *lfu.Ev) ([]*entry, error) {
 	var out []*entry
-	var prev *lfuBucket
+	var prev *core.Bucket
 	buckets := 0
-	for b := l.low; b != nil; b = b.higher {
+	for b := l.Low; b != nil; b = b.Higher {
 		switch {
-		case b.lower != prev:
-			return nil, fmt.Errorf("bucket %d has the wrong lower link", b.freq)
-		case prev != nil && b.freq <= prev.freq:
-			return nil, fmt.Errorf("bucket %d follows bucket %d", b.freq, prev.freq)
-		case l.buckets[b.freq] != b:
-			return nil, fmt.Errorf("bucket %d is not in the index", b.freq)
-		case b.q.n == 0:
-			return nil, fmt.Errorf("bucket %d is empty but still linked", b.freq)
+		case b.Lower != prev:
+			return nil, fmt.Errorf("bucket %d has the wrong lower link", b.Freq)
+		case prev != nil && b.Freq <= prev.Freq:
+			return nil, fmt.Errorf("bucket %d follows bucket %d", b.Freq, prev.Freq)
+		case l.Buckets[b.Freq] != b:
+			return nil, fmt.Errorf("bucket %d is not in the index", b.Freq)
+		case b.Q.N == 0:
+			return nil, fmt.Errorf("bucket %d is empty but still linked", b.Freq)
 		}
-		es, err := walkList(&b.q)
+		es, err := walkList(&b.Q)
 		if err != nil {
 			return nil, err
 		}
 		for _, e := range es {
-			if e.freq.Load() != b.freq {
-				return nil, fmt.Errorf("%q has count %d but sits in bucket %d", e.key, e.freq.Load(), b.freq)
+			if e.Freq.Load() != b.Freq {
+				return nil, fmt.Errorf("%q has count %d but sits in bucket %d", e.Key, e.Freq.Load(), b.Freq)
 			}
 		}
 		out = append(out, es...)
 		prev = b
 		buckets++
 	}
-	if buckets != len(l.buckets) {
-		return nil, fmt.Errorf("the chain has %d buckets, the index %d", buckets, len(l.buckets))
+	if buckets != len(l.Buckets) {
+		return nil, fmt.Errorf("the chain has %d buckets, the index %d", buckets, len(l.Buckets))
 	}
 	return out, nil
 }
 
 func ghostLen(ev evictor) int {
 	switch ev := ev.(type) {
-	case *twoQEv:
-		return ev.out.len()
-	case *s3Ev:
-		return ev.ghost.len()
-	case *arcEv:
-		return ev.b1.len() + ev.b2.len()
+	case *twoQ.Ev:
+		return ev.Out.Len()
+	case *s3fifo.Ev:
+		return ev.Ghost.Len()
+	case *arc.Ev:
+		return ev.B1.Len() + ev.B2.Len()
 	}
 	return 0
 }

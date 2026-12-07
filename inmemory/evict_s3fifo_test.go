@@ -1,6 +1,7 @@
 package inmemory
 
 import (
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/s3fifo"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -34,21 +35,21 @@ import (
 // The evicted keys are b, c, d, e and b.
 func TestS3FIFOPromotesKeysReadTwiceAndGivesGhostsAShortcut(t *testing.T) {
 	c, _ := newLimited(t, 4*unit, cache.S3FIFO)
-	s := c.lim.ev.(*s3Ev)
+	s := c.lim.ev.(*s3fifo.Ev)
 	for _, k := range []string{"a", "b", "c", "d"} {
 		set(t, c, k, "v", 0)
 	}
 	hits(c, "a", "a", "b")
 	put(t, c, "e", "a", "c", "d", "e")
-	require.Equal(t, "a", s.main.front.key, "a was read twice and moved to main")
-	require.True(t, s.ghost.has("b"))
+	require.Equal(t, "a", s.Main.Front.Key, "a was read twice and moved to main")
+	require.True(t, ghostHas(&s.Ghost, "b"))
 	put(t, c, "f", "a", "d", "e", "f")
 	put(t, c, "b", "a", "b", "e", "f")
-	require.Equal(t, "b", s.main.front.key, "b was a ghost, so it entered main")
+	require.Equal(t, "b", s.Main.Front.Key, "b was a ghost, so it entered main")
 	put(t, c, "c", "a", "b", "c", "f")
 	put(t, c, "x", "a", "c", "f", "x")
-	require.EqualValues(t, 1, c.data["a"].freq.Load(), "a went back in main with one less")
-	require.False(t, s.ghost.has("b"), "b was evicted from main and left no ghost")
+	require.EqualValues(t, 1, c.data["a"].Freq.Load(), "a went back in main with one less")
+	require.False(t, ghostHas(&s.Ghost, "b"), "b was evicted from main and left no ghost")
 	require.NoError(t, evictorBooks(c))
 }
 

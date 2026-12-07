@@ -6,29 +6,6 @@ import (
 	"time"
 )
 
-type entry struct {
-	key     string
-	value   string
-	expires time.Time
-	size    int64
-	last    atomic.Uint64
-	freq    atomic.Uint32
-	pos     int
-	vpos    int
-
-	// Used by the local eviction policies only (see evictor). prev and next
-	// thread the entry onto one list. visited is set by a read and cleared by
-	// the clock hand or the sieve hand.
-	prev, next *entry
-	visited    atomic.Bool
-	seg        uint8 // which of its policy's lists the entry is on
-
-	// Used by lfuAgingEv only, which leaves its count in the bucket and not in
-	// freq, so that aging a bucket ages all its entries at once. It may name a
-	// bucket that has since been merged into another (see lfuBucket.into).
-	bucket *lfuBucket
-}
-
 type Client struct {
 	mu       sync.RWMutex
 	data     map[string]*entry
@@ -40,20 +17,6 @@ type Client struct {
 	stop     chan struct{}
 	stopOnce sync.Once
 	done     chan struct{}
-}
-
-type Option func(*Client)
-
-// WithCleanupInterval sets how often the background janitor removes expired
-// entries. A zero or negative d is ignored and the default of one minute stays,
-// because time.NewTicker panics on a non-positive interval. Expired entries are
-// never returned by Get whatever the interval is.
-func WithCleanupInterval(d time.Duration) Option {
-	return func(c *Client) {
-		if d > 0 {
-			c.interval = d
-		}
-	}
 }
 
 func New(opts ...Option) *Client {
@@ -80,13 +43,13 @@ func (c *Client) Get(key string) (string, bool) {
 	e, ok := c.data[key]
 	// expired already treats a zero deadline as never, so the first test only
 	// spares the clock read for a key with no ttl.
-	if !ok || (!e.expires.IsZero() && e.expired(c.now())) {
+	if !ok || (!e.Expires.IsZero() && e.Expired(c.now())) {
 		return "", false
 	}
 	if c.lim != nil {
 		c.touch(e)
 	}
-	return e.value, true
+	return e.Value, true
 }
 
 // Set stores value under key, as TrySet does, and discards its error. With
@@ -112,10 +75,10 @@ func (c *Client) TrySet(key, value string, ttl time.Duration) error {
 	}
 	e, ok := c.data[key]
 	if !ok {
-		e = &entry{key: key}
+		e = &entry{Key: key}
 		c.data[key] = e
 	}
-	e.value, e.expires = value, expires
+	e.Value, e.Expires = value, expires
 	return nil
 }
 
@@ -132,36 +95,4 @@ func (c *Client) Close() error {
 	c.stopOnce.Do(func() { close(c.stop) })
 	<-c.done
 	return nil
-}
-
-func (e *entry) expired(now time.Time) bool {
-	return !e.expires.IsZero() && !now.Before(e.expires)
-}
-
-func (c *Client) janitor() {
-	defer close(c.done)
-	t := time.NewTicker(c.interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-c.stop:
-			return
-		case <-t.C:
-			c.sweep()
-		}
-	}
-}
-
-func (c *Client) sweep() {
-	now := c.now()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for k, e := range c.data {
-		if e.expired(now) {
-			delete(c.data, k)
-			if c.lim != nil {
-				c.lim.unlink(e)
-			}
-		}
-	}
 }

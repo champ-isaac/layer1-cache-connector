@@ -1,6 +1,7 @@
 package inmemory
 
 import (
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/sieve"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -35,11 +36,11 @@ func TestSieveEvictsUnreadKeysAndLeavesReadKeysWhereTheyAre(t *testing.T) {
 	put(t, c, "c", "a", "b", "c")
 	hits(c, "a")
 	put(t, c, "d", "a", "c", "d")
-	require.Equal(t, "c", c.lim.ev.(*sieveEv).hand.key, "the hand rests on the key in front of the one evicted")
+	require.Equal(t, "c", c.lim.ev.(*sieve.Ev).Hand.Key, "the hand rests on the key in front of the one evicted")
 	put(t, c, "e", "a", "d", "e")
 	hits(c, "d")
 	put(t, c, "f", "a", "d", "f")
-	require.Nil(t, c.lim.ev.(*sieveEv).hand, "the hand ran off the front")
+	require.Nil(t, c.lim.ev.(*sieve.Ev).Hand, "the hand ran off the front")
 	put(t, c, "g", "d", "f", "g")
 	require.NoError(t, evictorBooks(c))
 }

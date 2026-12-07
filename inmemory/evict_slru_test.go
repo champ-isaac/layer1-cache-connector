@@ -1,6 +1,7 @@
 package inmemory
 
 import (
+	"github.com/champ-isaac/layer1-cache-connector/inmemory/evict/slru"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -35,7 +36,7 @@ func TestSLRUProtectsKeysThatWereReadAndEvictsProbationFirst(t *testing.T) {
 	hits(c, "a", "b")
 	put(t, c, "d", "a", "b", "d")
 	hits(c, "d")
-	require.EqualValues(t, 2*unit, c.lim.ev.(*slruEv).protSize, "a fell back, so two entries are protected")
+	require.EqualValues(t, 2*unit, c.lim.ev.(*slru.Ev).ProtSize, "a fell back, so two entries are protected")
 	put(t, c, "e", "b", "d", "e")
 	put(t, c, "f", "b", "d", "f")
 	hits(c, "b")

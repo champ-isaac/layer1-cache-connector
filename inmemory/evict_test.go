@@ -26,9 +26,9 @@ var evicting = []cache.EvictionPolicy{
 
 var volatilePolicies = []cache.EvictionPolicy{cache.VolatileLRU, cache.VolatileLFU, cache.VolatileRandom, cache.VolatileTTL}
 
-func newLimited(t *testing.T, max int64, p cache.EvictionPolicy) (*Client, *clock) {
+func newLimited(t *testing.T, max int64, p cache.EvictionPolicy) (*Client, *fakeClock) {
 	t.Helper()
-	clk := &clock{t: time.Unix(1000, 0)}
+	clk := &fakeClock{t: time.Unix(1000, 0)}
 	c := New(func(c *Client) { c.now = clk.now }, WithCleanupInterval(time.Hour), WithMaxMemory(max), WithEvictionPolicy(p))
 	t.Cleanup(func() { _ = c.Close() })
 	return c, clk
@@ -59,7 +59,7 @@ func alive(c *Client, keys ...string) []string {
 	return got
 }
 
-func eachOffset(t *testing.T, p cache.EvictionPolicy, max int64, run func(t *testing.T, c *Client, clk *clock)) {
+func eachOffset(t *testing.T, p cache.EvictionPolicy, max int64, run func(t *testing.T, c *Client, clk *fakeClock)) {
 	for off := range samples {
 		t.Run(fmt.Sprintf("offset%d", off), func(t *testing.T) {
 			c, clk := newLimited(t, max, p)
@@ -96,7 +96,7 @@ func TestNoEvictionRejectsAndKeepsEveryKey(t *testing.T) {
 // writes exactly, and for a tie they only say which keys must survive.
 
 func TestAllKeysLRUEvictsLeastRecentlyUsed(t *testing.T) {
-	eachOffset(t, cache.AllKeysLRU, 5*unit, func(t *testing.T, c *Client, _ *clock) {
+	eachOffset(t, cache.AllKeysLRU, 5*unit, func(t *testing.T, c *Client, _ *fakeClock) {
 		for _, k := range []string{"a", "b", "c", "d", "e"} {
 			set(t, c, k, "x", 0)
 		}
@@ -132,7 +132,7 @@ func TestReadsBetweenTwoWritesTieOnRecency(t *testing.T) {
 }
 
 func TestAllKeysLFUEvictsLeastFrequentlyUsedThenOldest(t *testing.T) {
-	eachOffset(t, cache.AllKeysLFU, 5*unit, func(t *testing.T, c *Client, _ *clock) {
+	eachOffset(t, cache.AllKeysLFU, 5*unit, func(t *testing.T, c *Client, _ *fakeClock) {
 		for _, k := range []string{"a", "b", "c", "d"} {
 			set(t, c, k, "x", 0)
 			c.Get(k)
@@ -148,7 +148,7 @@ func TestAllKeysLFUEvictsLeastFrequentlyUsedThenOldest(t *testing.T) {
 }
 
 func TestVolatileLRUEvictsLeastRecentlyUsedKeyWithTTL(t *testing.T) {
-	eachOffset(t, cache.VolatileLRU, 5*unit, func(t *testing.T, c *Client, _ *clock) {
+	eachOffset(t, cache.VolatileLRU, 5*unit, func(t *testing.T, c *Client, _ *fakeClock) {
 		set(t, c, "p", "x", 0)
 		set(t, c, "a", "x", time.Hour)
 		set(t, c, "b", "x", time.Hour)
@@ -166,7 +166,7 @@ func TestVolatileLRUEvictsLeastRecentlyUsedKeyWithTTL(t *testing.T) {
 }
 
 func TestVolatileLFUEvictsLeastFrequentlyUsedKeyWithTTL(t *testing.T) {
-	eachOffset(t, cache.VolatileLFU, 5*unit, func(t *testing.T, c *Client, _ *clock) {
+	eachOffset(t, cache.VolatileLFU, 5*unit, func(t *testing.T, c *Client, _ *fakeClock) {
 		set(t, c, "p", "x", 0)
 		set(t, c, "a", "x", time.Hour)
 		set(t, c, "b", "x", time.Hour)
@@ -182,7 +182,7 @@ func TestVolatileLFUEvictsLeastFrequentlyUsedKeyWithTTL(t *testing.T) {
 }
 
 func TestVolatileTTLEvictsEarliestExpiry(t *testing.T) {
-	eachOffset(t, cache.VolatileTTL, 5*unit, func(t *testing.T, c *Client, _ *clock) {
+	eachOffset(t, cache.VolatileTTL, 5*unit, func(t *testing.T, c *Client, _ *fakeClock) {
 		set(t, c, "p", "x", 0)
 		set(t, c, "a", "x", 3*time.Hour)
 		set(t, c, "b", "x", time.Hour)
@@ -261,7 +261,7 @@ func TestVolatileNeverEvictsKeysWithoutTTL(t *testing.T) {
 func TestExpiredKeyIsEvictedBeforeLiveOnes(t *testing.T) {
 	for _, p := range evicting {
 		t.Run(string(p), func(t *testing.T) {
-			eachOffset(t, p, 3*unit, func(t *testing.T, c *Client, clk *clock) {
+			eachOffset(t, p, 3*unit, func(t *testing.T, c *Client, clk *fakeClock) {
 				set(t, c, "b", "x", time.Hour)
 				set(t, c, "c", "x", time.Hour)
 				set(t, c, "a", "x", time.Second)
@@ -388,18 +388,18 @@ func invariants(c *Client) error {
 	var sum int64
 	withTTL := 0
 	for k, e := range c.data {
-		hasTTL := !e.expires.IsZero()
+		hasTTL := !e.Expires.IsZero()
 		switch {
-		case e.key != k:
-			return fmt.Errorf("the entry under %q has key %q", k, e.key)
-		case e.size != int64(len(k)+len(e.value)+entryOverhead):
-			return fmt.Errorf("%q has size %d, want len(key)+len(value)+entryOverhead = %d", k, e.size, len(k)+len(e.value)+entryOverhead)
-		case e.pos >= len(l.all) || l.all[e.pos] != e:
-			return fmt.Errorf("%q is not at all[%d]", k, e.pos)
-		case hasTTL && (e.vpos >= len(l.volatile) || l.volatile[e.vpos] != e):
-			return fmt.Errorf("%q has a ttl and is not at volatile[%d]", k, e.vpos)
+		case e.Key != k:
+			return fmt.Errorf("the entry under %q has key %q", k, e.Key)
+		case e.Size != int64(len(k)+len(e.Value)+entryOverhead):
+			return fmt.Errorf("%q has size %d, want len(key)+len(value)+entryOverhead = %d", k, e.Size, len(k)+len(e.Value)+entryOverhead)
+		case e.Pos >= len(l.all) || l.all[e.Pos] != e:
+			return fmt.Errorf("%q is not at all[%d]", k, e.Pos)
+		case hasTTL && (e.Vpos >= len(l.volatile) || l.volatile[e.Vpos] != e):
+			return fmt.Errorf("%q has a ttl and is not at volatile[%d]", k, e.Vpos)
 		}
-		sum += e.size
+		sum += e.Size
 		if hasTTL {
 			withTTL++
 		}
@@ -578,7 +578,7 @@ func TestNoEvictionReclaimNeverDropsTheKeyBeingOverwritten(t *testing.T) {
 func TestVolatilePoliciesReclaimExpiredKeysBeforeRejecting(t *testing.T) {
 	for _, p := range volatilePolicies {
 		t.Run(string(p), func(t *testing.T) {
-			eachOffset(t, p, 3*unit, func(t *testing.T, c *Client, clk *clock) {
+			eachOffset(t, p, 3*unit, func(t *testing.T, c *Client, clk *fakeClock) {
 				set(t, c, "p", "x", 0)
 				set(t, c, "q", "x", 0)
 				set(t, c, "o", "x", time.Second)
@@ -689,7 +689,7 @@ func TestRejectedWriteDoesNotScanKeysWhileNothingCanHaveExpired(t *testing.T) {
 	require.ErrorIs(t, c.TrySet("z", "x", 0), cache.ErrOutOfMemory)
 	assert.Equal(t, clk.t.Add(time.Hour), c.lim.nextExpiry, "the first rejection records the earliest expiry")
 
-	c.data["b"].expires = clk.t.Add(-time.Second)
+	c.data["b"].Expires = clk.t.Add(-time.Second)
 	require.ErrorIs(t, c.TrySet("z", "x", 0), cache.ErrOutOfMemory,
 		"a second rejection trusts the recorded bound and reads no entry, so it cannot see the tampered one")
 	assert.Equal(t, []string{"a", "b", "c"}, stored(c))
