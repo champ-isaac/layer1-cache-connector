@@ -8,8 +8,8 @@ import (
 )
 
 const (
-	SegIn uint8 = iota // A1in, the FIFO a new key enters
-	SegAm              // Am, the LRU of keys that came back
+	segIn uint8 = iota // A1in, the FIFO a new key enters
+	segAm              // Am, the LRU of keys that came back
 )
 
 // Ev is 2Q (Johnson and Shasha). A new key enters A1in, a FIFO, and a read
@@ -27,26 +27,26 @@ const (
 type Ev struct {
 	mu      sync.Mutex // guards Am against two hits at once
 	Limit   *int64     // the cache limit, max_memory. A pointer, because WithMaxMemory may come after the policy is made
-	In, Am  core.List
-	InSize  int64
+	in, Am  core.List
+	inSize  int64
 	Out     ghost.Queue
 	pending *core.Entry // the key victim chose, so remove knows it is an eviction
 }
 
 func (q *Ev) Add(e *core.Entry) {
 	if _, ghost := q.Out.Take(e.Key); ghost {
-		e.Seg = SegAm
+		e.Seg = segAm
 		q.Am.PushFront(e)
 	} else {
-		e.Seg = SegIn
-		q.In.PushFront(e)
-		q.InSize += e.Size
+		e.Seg = segIn
+		q.in.PushFront(e)
+		q.inSize += e.Size
 	}
-	q.Out.Trim(max(1, (q.In.N+q.Am.N)/2))
+	q.Out.Trim(max(1, (q.in.N+q.Am.N)/2))
 }
 
 func (q *Ev) Hit(e *core.Entry) {
-	if e.Seg != SegAm {
+	if e.Seg != segAm {
 		return
 	}
 	q.mu.Lock()
@@ -55,29 +55,29 @@ func (q *Ev) Hit(e *core.Entry) {
 }
 
 func (q *Ev) Resized(e *core.Entry, delta int64) {
-	if e.Seg == SegIn {
-		q.InSize += delta
+	if e.Seg == segIn {
+		q.inSize += delta
 	}
 }
 
 func (q *Ev) Remove(e *core.Entry) {
-	if e.Seg == SegIn {
-		q.In.Remove(e)
-		q.InSize -= e.Size
+	if e.Seg == segIn {
+		q.in.Remove(e)
+		q.inSize -= e.Size
 	} else {
 		q.Am.Remove(e)
 	}
 	if e == q.pending {
 		q.pending = nil
-		if e.Seg == SegIn {
+		if e.Seg == segIn {
 			q.Out.Push(e.Key, e.Size)
 		}
 	}
 }
 
 func (q *Ev) Victim(keep *core.Entry) *core.Entry {
-	fromIn := q.In.N > 1 && q.InSize > *q.Limit/4 || q.Am.N == 0
-	first, second := &q.Am, &q.In
+	fromIn := q.in.N > 1 && q.inSize > *q.Limit/4 || q.Am.N == 0
+	first, second := &q.Am, &q.in
 	if fromIn {
 		first, second = second, first
 	}

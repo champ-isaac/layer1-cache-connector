@@ -7,8 +7,8 @@ import (
 )
 
 const (
-	SegProbation uint8 = iota
-	SegProtected
+	segProbation uint8 = iota
+	segProtected
 )
 
 // Ev is segmented LRU (Karedla et al.). A new key enters the probationary
@@ -22,64 +22,64 @@ const (
 type Ev struct {
 	mu       sync.Mutex // guards the lists against two hits at once
 	Limit    *int64     // the cache limit, max_memory. A pointer, because WithMaxMemory may come after the policy is made
-	Prob     core.List
-	Prot     core.List
+	prob     core.List
+	prot     core.List
 	ProtSize int64
 }
 
-func (s *Ev) ProtCap() int64 { return *s.Limit / 5 * 4 }
+func (s *Ev) protCap() int64 { return *s.Limit / 5 * 4 }
 
 func (s *Ev) Add(e *core.Entry) {
-	e.Seg = SegProbation
-	s.Prob.PushFront(e)
+	e.Seg = segProbation
+	s.prob.PushFront(e)
 }
 
 func (s *Ev) Hit(e *core.Entry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if e.Seg == SegProtected {
-		s.Prot.MoveToFront(e)
+	if e.Seg == segProtected {
+		s.prot.MoveToFront(e)
 		return
 	}
-	s.Prob.Remove(e)
-	e.Seg = SegProtected
-	s.Prot.PushFront(e)
+	s.prob.Remove(e)
+	e.Seg = segProtected
+	s.prot.PushFront(e)
 	s.ProtSize += e.Size
 	s.demote()
 }
 
 func (s *Ev) demote() {
-	for s.ProtSize > s.ProtCap() {
-		v := s.Prot.Back
+	for s.ProtSize > s.protCap() {
+		v := s.prot.Back
 		if v == nil {
 			return
 		}
-		s.Prot.Remove(v)
+		s.prot.Remove(v)
 		s.ProtSize -= v.Size
-		v.Seg = SegProbation
-		s.Prob.PushFront(v)
+		v.Seg = segProbation
+		s.prob.PushFront(v)
 	}
 }
 
 func (s *Ev) Resized(e *core.Entry, delta int64) {
-	if e.Seg == SegProtected {
+	if e.Seg == segProtected {
 		s.ProtSize += delta
 		s.demote()
 	}
 }
 
 func (s *Ev) Remove(e *core.Entry) {
-	if e.Seg == SegProtected {
-		s.Prot.Remove(e)
+	if e.Seg == segProtected {
+		s.prot.Remove(e)
 		s.ProtSize -= e.Size
 		return
 	}
-	s.Prob.Remove(e)
+	s.prob.Remove(e)
 }
 
 func (s *Ev) Victim(keep *core.Entry) *core.Entry {
-	if v := s.Prob.OldestExcept(keep); v != nil {
+	if v := s.prob.OldestExcept(keep); v != nil {
 		return v
 	}
-	return s.Prot.OldestExcept(keep)
+	return s.prot.OldestExcept(keep)
 }

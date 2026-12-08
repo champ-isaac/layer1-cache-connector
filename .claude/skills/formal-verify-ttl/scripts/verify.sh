@@ -49,13 +49,13 @@ drift() {
   echo "no drift: covered files are unchanged since $SYNC"
 }
 
-mutate() { # mutate <name> <file> <perl -0 expression>; the checks always run in ./inmemory, whichever package the file is in; prints whether the checks caught it. With UNIT=<-run pattern> set, the repo's own unit tests are the judge, for a break the 2-key checks cannot see
+mutate() { # mutate <name> <file> <perl -0 expression>; the checks always run in ./inmemory, whichever package the file is in; prints whether the checks caught it. With UNIT=<-run pattern> set, the repo's own unit tests are the judge, for a break the 2-key checks cannot see, in ./inmemory or in the package UNITPKG names
   name=$1 file=$2 expr=$3
   perl -0pe "$expr" "$file" > "$WORK/mutant.go"
   if cmp -s "$file" "$WORK/mutant.go"; then echo "STALE  $name: the pattern no longer matches $file, update scripts/verify.sh"; return 2; fi
   if [ -n "${UNIT:-}" ]; then
     printf '{"Replace":{"%s":"%s"}}' "$REPO/$file" "$WORK/mutant.go" > "$WORK/m.json"
-    pass() { go test -count=1 -overlay "$WORK/m.json" -run "$UNIT" ./inmemory; }
+    pass() { go test -count=1 -overlay "$WORK/m.json" -run "$UNIT" "${UNITPKG:-./inmemory}"; }
   else
     overlay "$WORK/m.json" "$file" "$WORK/mutant.go"
     pass() { run "$WORK/m.json"; }
@@ -98,7 +98,7 @@ case "${1:-}" in
     mutate "local: the sieve hand evicts a key it was told to keep"          inmemory/internal/evict/sieve/evict_sieve.go 's/if e != keep \{/if true {/' || bad=1
     mutate "local: lfu evicts the key it is replacing"                       inmemory/internal/evict/lfu/evict_lfu.go 's/if v := b\.Q\.OldestExcept\(keep\); v != nil \{/if v := b.Q.Back; v != nil {/' || bad=1
     mutate "local: arc may evict the key it is replacing"                    inmemory/internal/evict/arc/evict_arc.go 's/v := first\.OldestExcept\(keep\)/v := first.Back/' || bad=1
-    mutate "local: s3-fifo may evict the key it is replacing"                inmemory/internal/evict/s3fifo/evict_s3fifo.go 's/t := s\.Small\.OldestExcept\(keep\)/t := s.Small.Back/' || bad=1
+    mutate "local: s3-fifo may evict the key it is replacing"                inmemory/internal/evict/s3fifo/evict_s3fifo.go 's/t := s\.small\.OldestExcept\(keep\)/t := s.small.Back/' || bad=1
     # lfu-aging: check 6 starts its write counter just below the interval, so these run through age()
     mutate "local: lfu-aging drops the keys of a list it merges"             inmemory/internal/evict/lfu/evict_lfu_aging.go 's/kept\.Q\.Prepend\(&b\.Q\)/_ = kept/' || bad=1
     mutate "local: lfu-aging joins a list without a link to the one it joined (b.Into = kept removed)" inmemory/internal/evict/lfu/evict_lfu_aging.go 's/\t\t\tb\.Into = kept\n//' || bad=1
@@ -108,6 +108,15 @@ case "${1:-}" in
     export UNIT='LFUAging|LocalPolic'
     mutate "unit: lfu-aging breaks the path compression of a link chain (b.Into = nil)" inmemory/internal/evict/lfu/evict_lfu_aging.go 's/\t\tb\.Into = root\n/\t\tb.Into = nil\n/' || bad=1
     mutate "unit: lfu-aging does not put an aged list back in its index"    inmemory/internal/evict/lfu/evict_lfu_aging.go 's/\t\t\ta\.Buckets\[freq\] = b\n//' || bad=1
+    # the books of slru, 2q, s3-fifo and arc are private to their packages, so the tests in those packages judge these
+    # breaks (TestBooksUnderRandomOperations). Check 6 cannot see them: none changes which writes fit or which key survives
+    export UNIT='Books'
+    UNITPKG=./inmemory/internal/evict/slru mutate "unit: slru forgets the size of a protected key it removes" inmemory/internal/evict/slru/evict_slru.go 's/(s\.prot\.Remove\(e\)\n)\t\ts\.ProtSize -= e\.Size\n/${1}/' || bad=1
+    UNITPKG=./inmemory/internal/evict/twoQ mutate "unit: 2q ignores an overwrite that changes the size of a key in A1in" inmemory/internal/evict/twoQ/evict_2q.go 's/\t\tq\.inSize \+= delta\n//' || bad=1
+    UNITPKG=./inmemory/internal/evict/s3fifo mutate "unit: s3-fifo lets a count grow past its maximum" inmemory/internal/evict/s3fifo/evict_s3fifo.go 's/if f >= maxFreq \|\| e\.Freq\.CompareAndSwap\(f, f\+1\) \{/if e.Freq.CompareAndSwap(f, f+1) {/' || bad=1
+    UNITPKG=./inmemory/internal/evict/arc mutate "unit: arc leaves a ghost in B2 when its key is live again" inmemory/internal/evict/arc/evict_arc.go 's/_, g2 := a\.B2\.Take\(e\.Key\)/_, g2 := a.B2.Size(e.Key)/' || bad=1
+    export UNIT='Queue'
+    UNITPKG=./inmemory/internal/evict/ghost mutate "unit: a ghost pushed twice stays in the list twice" inmemory/internal/evict/ghost/evict_ghost.go 's/\t\tg\.l\.Remove\(el\)\n(\t\}\n\tg\.m\[key\])/\t\t_ = el\n${1}/' || bad=1
     exit $bad ;;
   drift) drift ;;
   *) sed -n 2,7p "$0"; exit 2 ;;

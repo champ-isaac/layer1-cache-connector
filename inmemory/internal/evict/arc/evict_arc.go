@@ -8,8 +8,8 @@ import (
 )
 
 const (
-	SegT1 uint8 = iota // keys used once
-	SegT2              // keys used at least twice
+	segT1 uint8 = iota // keys used once
+	segT2              // keys used at least twice
 )
 
 // Ev is ARC (Megiddo and Modha). Two LRU lists hold the keys, T1 for keys
@@ -32,8 +32,8 @@ const (
 type Ev struct {
 	mu      sync.Mutex // guards the lists against two hits at once
 	Limit   *int64     // the cache limit, max_memory. A pointer, because WithMaxMemory may come after the policy is made
-	T1, T2  core.List
-	T1Size  int64
+	t1, t2  core.List
+	t1Size  int64
 	B1, B2  ghost.Queue
 	P       int64
 	inB2    bool        // the key being written is a ghost in B2, set by announce
@@ -55,15 +55,15 @@ func (a *Ev) Add(e *core.Entry) {
 	_, g1 := a.B1.Take(e.Key)
 	_, g2 := a.B2.Take(e.Key)
 	if g1 || g2 {
-		e.Seg = SegT2
-		a.T2.PushFront(e)
+		e.Seg = segT2
+		a.t2.PushFront(e)
 	} else {
-		e.Seg = SegT1
-		a.T1.PushFront(e)
-		a.T1Size += e.Size
+		e.Seg = segT1
+		a.t1.PushFront(e)
+		a.t1Size += e.Size
 	}
-	n := a.T1.N + a.T2.N
-	a.B1.Trim(n - a.T1.N)
+	n := a.t1.N + a.t2.N
+	a.B1.Trim(n - a.t1.N)
 	for n+a.B1.Len()+a.B2.Len() > 2*n {
 		if a.B2.Len() > 0 {
 			a.B2.DropOldest()
@@ -76,32 +76,32 @@ func (a *Ev) Add(e *core.Entry) {
 func (a *Ev) Hit(e *core.Entry) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if e.Seg == SegT1 {
-		a.T1.Remove(e)
-		a.T1Size -= e.Size
-		e.Seg = SegT2
-		a.T2.PushFront(e)
+	if e.Seg == segT1 {
+		a.t1.Remove(e)
+		a.t1Size -= e.Size
+		e.Seg = segT2
+		a.t2.PushFront(e)
 		return
 	}
-	a.T2.MoveToFront(e)
+	a.t2.MoveToFront(e)
 }
 
 func (a *Ev) Resized(e *core.Entry, delta int64) {
-	if e.Seg == SegT1 {
-		a.T1Size += delta
+	if e.Seg == segT1 {
+		a.t1Size += delta
 	}
 }
 
 func (a *Ev) Remove(e *core.Entry) {
-	if e.Seg == SegT1 {
-		a.T1.Remove(e)
-		a.T1Size -= e.Size
+	if e.Seg == segT1 {
+		a.t1.Remove(e)
+		a.t1Size -= e.Size
 	} else {
-		a.T2.Remove(e)
+		a.t2.Remove(e)
 	}
 	if e == a.pending {
 		a.pending = nil
-		if e.Seg == SegT1 {
+		if e.Seg == segT1 {
 			a.B1.Push(e.Key, e.Size)
 		} else {
 			a.B2.Push(e.Key, e.Size)
@@ -110,8 +110,8 @@ func (a *Ev) Remove(e *core.Entry) {
 }
 
 func (a *Ev) Victim(keep *core.Entry) *core.Entry {
-	first, second := &a.T2, &a.T1
-	if a.T1.N >= 1 && (a.inB2 && a.T1Size == a.P || a.T1Size > a.P) {
+	first, second := &a.t2, &a.t1
+	if a.t1.N >= 1 && (a.inB2 && a.t1Size == a.P || a.t1Size > a.P) {
 		first, second = second, first
 	}
 	v := first.OldestExcept(keep)
