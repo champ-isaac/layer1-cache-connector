@@ -97,7 +97,7 @@ case "${1:-}" in
     mutate "local: a write may evict the key it is replacing"                inmemory/internal/evict/fifo/evict_fifo.go 's/return f\.Q\.OldestExcept\(keep\)/return f.Q.Back/' || bad=1
     mutate "local: the sieve hand evicts a key it was told to keep"          inmemory/internal/evict/sieve/evict_sieve.go 's/if e != keep \{/if true {/' || bad=1
     mutate "local: lfu evicts the key it is replacing"                       inmemory/internal/evict/lfu/evict_lfu.go 's/if v := b\.Q\.OldestExcept\(keep\); v != nil \{/if v := b.Q.Back; v != nil {/' || bad=1
-    mutate "local: arc may evict the key it is replacing"                    inmemory/internal/evict/arc/evict_arc.go 's/\} else \{\n\t\tif v = a\.t2\.OldestExcept\(keep\); v == nil \{/} else {\n\t\tif v = a.t2.Back; v == nil {/' || bad=1
+    mutate "local: arc may evict the key it is replacing"                    inmemory/internal/evict/arc/evict_arc.go 's/v := first\.OldestExcept\(keep\)/v := first.Back/' || bad=1
     mutate "local: s3-fifo may evict the key it is replacing"                inmemory/internal/evict/s3fifo/evict_s3fifo.go 's/t := s\.small\.OldestExcept\(keep\)/t := s.small.Back/' || bad=1
     # lfu-aging: check 6 starts its write counter just below the interval, so these run through age()
     mutate "local: lfu-aging drops the keys of a list it merges"             inmemory/internal/evict/lfu/evict_lfu_aging.go 's/kept\.Q\.Prepend\(&b\.Q\)/_ = kept/' || bad=1

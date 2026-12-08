@@ -58,7 +58,7 @@ func hits(c *Client, keys ...string) {
 	}
 }
 
-func walkList(q *list) ([]*entry, error) {
+func walkList(q *core.List) ([]*entry, error) {
 	var out []*entry
 	var prev *entry
 	for e := q.Front; e != nil; e = e.Next {
